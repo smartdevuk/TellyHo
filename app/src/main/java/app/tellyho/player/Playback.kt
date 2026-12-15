@@ -63,7 +63,8 @@ class Playback(context: Context, private val repository: LibraryRepository) {
     private var request = 0L
     private var recordOnPlayback: String? = null
     internal val tvHistory = if (BuildConfig.IS_FIRE_TV) FireTvHistory(scope,
-        { FireTvRemoteSettings.load(repository.preferences).historyDelaySeconds }, repository::recordLive) else null
+        { FireTvRemoteSettings.load(repository.preferences).historyDelaySeconds }, repository::recordLive,
+        onConfirmed = repository::rememberTvChannel) else null
     private var lastSaved = 0L
     private var liveFallbackAllowed = false
     private var liveFallbackUsed = false

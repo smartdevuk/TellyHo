@@ -64,16 +64,23 @@ On supported phones, press Home during playback for picture-in-picture.
 
 ## Fire TV preview
 
-[**Download the Fire TV 0.11.2 preview**](../../releases/download/v0.11.2-firetv/Telly-Ho-Fire-TV.apk) · [Release notes and checksums](../../releases/tag/v0.11.2-firetv)
+[**Download the Fire TV 0.11.3 preview**](../../releases/download/v0.11.3-firetv/Telly-Ho-Fire-TV.apk) · [Release notes and checksums](../../releases/tag/v0.11.3-firetv)
 
-Press **Menu** on any guide row to open Quick filters. Press **Select** to toggle Favourites, or **Right → Select** for Catch-up only. Switch back and the guide remembers your place. If you haven’t saved any favourites yet, the guide starts on All channels.
+Open Telly Ho! straight onto the last live channel you watched. Press **Back** to browse the guide while the picture keeps playing. If you’re browsing earlier or later programmes, **Back** returns to what’s on now. Press **Back** at the current time to open channel groups, then **Back** again for the main menu.
+
+Looking for a match? **Live search** checks every group for channels and programmes on now or starting in the next hour. Choose **On now** to start watching or **Starts soon** to set a reminder. Use **Search** for later dates, catch-up and the rest of your library.
+
+<p align="center">
+  <a href="artwork/fire-tv-guide-drawer.png"><img src="artwork/fire-tv-guide-drawer.png" width="49%" alt="Full-height channel groups beside the guide with channel counts and remote shortcuts"></a>
+  <a href="artwork/fire-tv-live-search.png"><img src="artwork/fire-tv-live-search.png" width="49%" alt="Live search results with programme times and channels across all groups"></a>
+</p>
 
 <p align="center">
   <a href="artwork/fire-tv-guide-tools.png"><img src="artwork/fire-tv-guide-tools.png" width="49%" alt="Fire TV Quick filters over the guide with Favourites highlighted and Catch-up only beside it"></a>
   <a href="artwork/fire-tv-favourites.png"><img src="artwork/fire-tv-favourites.png" width="49%" alt="Fire TV favourites editor with pinned groups, channel search, FHD and catch-up filters"></a>
 </p>
 
-The preview is a manual install for Android-based Fire TV devices running Fire OS 6 or later. The download buttons at the top of this page and in-app update checks use the stable release.
+Install this preview manually over an earlier public Fire TV build on Fire OS 6 or later. From 0.11.3, **Settings → Playback &amp; app → Check for updates** also finds newer Fire TV previews. Automatic checks and the buttons at the top of this page stay on the stable release.
 
 <details>
 <summary><strong>Fire TV remote shortcuts</strong></summary>
@@ -82,19 +89,20 @@ With live TV full screen and the controls hidden, press **Right** to swap betwee
 
 | Button | Full-screen live TV | TV guide |
 | --- | --- | --- |
-| Up / Down | Change channel. Hold to browse and release to tune. | Move one row at the same time of day. |
+| Up / Down | Change channel. Hold to browse and release to tune. | Move one row at the same time of day. Press Up from the first row to reach the filters. |
 | Left | Browse channels. Press again for groups. | Previous programme. Hold for channel names, then press again for groups. |
 | Right | Previous channel | Next programme |
 | Select | Recent channels | Preview a live channel. Select it again for full screen. |
 | Hold Select | Quick actions | Toggle a favourite on a channel name or see options on a programme. |
 | Menu | Quick actions | Quick filters, including favourites, catch-up, groups, search and dates |
-| Back | Close the overlay or open the guide | Close a panel or show navigation. Hold to return to the video. |
+| Back | Close the overlay or open the guide | Return to now → channel groups → main menu. Hold to return to the video. |
 | Rewind / Fast Forward | Page through the channel browser when open | Move a page up / down |
 
 * **Build a list** with **Menu → Set up favourites**. Search by group or channel, narrow the list to FHD and catch-up, then press Select on each channel you want. Back saves and closes. Play/Pause saves and opens the favourites guide.
-* **Find groups** with **Menu → Channel groups**. Hold Select on a group to pin it. Rewind and Fast Forward page through groups. Hold either to jump to the top or bottom. Press Menu in the list to search or combine groups.
+* **Find groups** with **Back** at the current time or **Menu → Channel groups**. Hold Select on a group to pin it. Rewind and Fast Forward page through groups. Hold either to jump to the top or bottom. Press Menu in the list to search or combine groups. Right returns to your programme without switching groups.
+* **Filter from any row** with **Menu**. Select toggles Favourites. Right → Select toggles Catch-up only. An empty favourites list opens All channels.
 
-Under **Settings → Remote control**, choose **Classic** for the previous layout or customise the shortcuts, scrolling speed and recent channels.
+Under **Settings → Remote control**, set **On launch** to **Home** if you prefer to choose a channel each time. You can also switch to **Classic** or customise the shortcuts, scrolling speed and recent channels.
 
 </details>
 

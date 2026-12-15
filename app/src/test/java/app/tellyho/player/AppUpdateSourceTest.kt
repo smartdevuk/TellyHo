@@ -104,6 +104,11 @@ class AppUpdateSourceTest {
         return Reply(200, body.toByteArray(), headers)
     }
 
+    private fun releases(vararg entries: Reply, page: Int = 1, headers: Map<String, String> = emptyMap()): Reply {
+        val body = entries.joinToString(",", "[", "]") { it.body.decodeToString() }
+        return Reply(200, body.toByteArray(), headers, "https://api.github.com/repositories/1234/releases?per_page=10&page=$page")
+    }
+
     private fun withApk(version: Int, bytes: ByteArray = apk()) =
         source(metadata(version, bytes), Reply(200, bytes, endpoint = download))
 
@@ -233,11 +238,93 @@ class AppUpdateSourceTest {
         val body = apk()
         val first = metadata(4, body, mapOf("ETag" to "four"))
         val staged = requireNotNull(source(first, Reply(200, body, endpoint = download)).check())
-        val response = metadata(4, body)
+        val response = if (fireTvPreview) releases(metadata(4, body)) else metadata(4, body)
 
         assertEquals(staged, source(response).check(forceRefresh = true))
         assertNull(response.getRequestProperty("If-None-Match"))
         assertEquals("no-cache", response.getRequestProperty("Cache-Control"))
+    }
+
+    @Test fun onlyFireTvPreviewsCheckTheReleaseListAndAutomaticChecksStayOnStable() {
+        manager.installPackage(tv(3))
+        archive(tv(10))
+        val body = apk()
+        val preview = metadata(10, body, tag = "v0.10.0-firetv", prerelease = true)
+        val list = releases(
+            metadata(7, size = 0), metadata(13, draft = true), metadata(12, tag = "v0.12.0-beta", prerelease = true),
+            metadata(11, name = "Telly-Ho-Fire-TV.apk.sha256"), metadata(9), preview,
+            metadata(8, tag = "v0.8.0-firetv", prerelease = true),
+            headers = mapOf("ETag" to "preview-list")
+        )
+        val stable = metadata(3)
+        val manual = if (BuildConfig.IS_FIRE_TV && BuildConfig.FIRE_TV_PREVIEW) {
+            source(list, Reply(200, body, endpoint = download))
+        } else source(metadata(3))
+        val update = manual.check(forceRefresh = true)
+        if (BuildConfig.IS_FIRE_TV && BuildConfig.FIRE_TV_PREVIEW) {
+            val chosen = requireNotNull(update)
+            assertTrue(chosen.preview)
+            assertEquals(10L, chosen.versionCode)
+            assertEquals(chosen, source().cachedUpdate())
+            assertTrue(list.closed)
+        } else {
+            assertNull(update)
+        }
+        assertNull(source(stable).check())
+        assertNull(stable.getRequestProperty("If-None-Match"))
+    }
+
+    @Test fun versionOrderBeatsUploadTimeAndStableWinsATieEvenOnTheNextPage() {
+        manager.installPackage(tv(3))
+        archive(tv(10))
+        val body = apk()
+        val stable = metadata(10, body)
+        val binary = Reply(200, body, endpoint = download)
+        val checks = if (fireTvPreview) {
+            val first = releases(
+                metadata(10, tag = "v0.10.0-firetv", prerelease = true),
+                headers = mapOf("Link" to "<https://example.invalid/ignore>; rel=\"next\"")
+            )
+            source(first, releases(stable, metadata(9), page = 2), binary)
+        } else source(stable, binary)
+        val chosen = requireNotNull(checks.check(forceRefresh = true))
+        assertEquals(10L, chosen.versionCode)
+        assertFalse(chosen.preview)
+    }
+
+    @Test fun aManuallyInstalledPreviewSkipsOlderOrUnrelatedReleasesWithoutDownloading() {
+        manager.installPackage(tv(28).apply { versionName = "0.11.2" })
+        val older = metadata(26, tag = "v0.11.0")
+        val response = if (fireTvPreview) releases(
+            metadata(27, tag = "v0.11.1-firetv", prerelease = true), older,
+            metadata(28, tag = "v0.11.2-firetv", prerelease = true),
+            metadata(29, tag = "v0.11.3-mobile", prerelease = true),
+            metadata(29, tag = "0.11.3-firetv", prerelease = true),
+            metadata(29, tag = "v0.11.3-firetv", prerelease = false),
+            metadata(29, tag = "v0.11.3-firetv", prerelease = true, draft = true)
+        ) else older
+        assertNull(source(response).check(forceRefresh = true))
+        assertTrue(response.closed)
+    }
+
+    @Test @Config(sdk = [Config.OLDEST_SDK]) fun manualChecksRequireMatchingReleaseVersionDigestAndPublisherAtInstall() {
+        manager.installPackage(tv(3))
+        val body = apk()
+        fun manual(bytes: ByteArray = body): AppUpdateSource {
+            val response = if (fireTvPreview) releases(metadata(4, bytes, tag = "v0.4.0-firetv", prerelease = true))
+                else metadata(4, bytes)
+            return source(response, Reply(200, body, endpoint = download))
+        }
+        archive(tv(5))
+        assertThrows(IOException::class.java) { manual().check(forceRefresh = true) }
+        archive(tv(4).apply { signatures = emptyArray() })
+        assertThrows(IOException::class.java) { manual().check(forceRefresh = true) }
+        archive(tv(4))
+        assertThrows(IOException::class.java) { manual(ByteArray(body.size)).check(forceRefresh = true) }
+        val staged = requireNotNull(manual().check(forceRefresh = true))
+        assertEquals(staged, source().cachedUpdate())
+        staged.apk.appendBytes(byteArrayOf(1))
+        assertNull(source().cachedUpdate())
     }
 
     @Test fun modernDevicesCheckAllCurrentSigningCertificates() {

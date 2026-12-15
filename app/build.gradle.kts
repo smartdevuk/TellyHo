@@ -22,13 +22,15 @@ android {
         create("mobile") {
             dimension = "device"
             buildConfigField("boolean", "IS_FIRE_TV", "false")
+            buildConfigField("boolean", "FIRE_TV_PREVIEW", "false")
         }
         create("fireTv") {
             dimension = "device"
             minSdk = 25
-            versionCode = 28
-            versionName = "0.11.2"
+            versionCode = 29
+            versionName = "0.11.3"
             buildConfigField("boolean", "IS_FIRE_TV", "true")
+            buildConfigField("boolean", "FIRE_TV_PREVIEW", "true")
         }
     }
     signingConfigs {

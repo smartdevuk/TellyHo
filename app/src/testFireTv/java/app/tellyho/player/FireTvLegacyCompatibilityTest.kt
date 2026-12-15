@@ -2,13 +2,18 @@ package app.tellyho.player
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.Intent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -48,6 +53,64 @@ class FireTvLegacyCompatibilityTest {
             assertEquals(programme.title, posted.extras.getString(Notification.EXTRA_TITLE))
             assertEquals(ReminderActions.Watch, shadowOf(posted.actions[0].actionIntent).savedIntent.action)
             assertEquals(ReminderActions.Dismiss, shadowOf(posted.actions[1].actionIntent).savedIntent.action)
+        }
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [25], application = TellyHoApplication::class, qualifiers = "w960dp-h540dp-land-television-mdpi")
+class FireTvStartTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private fun withSavedChannel(action: String, verify: (MainActivity, Channel) -> Unit) {
+        val intent = Intent(action)
+        if (action == Intent.ACTION_MAIN) intent.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).create()
+        val activity = controller.get()
+        // Seed the actual activity's repository before onStart and onResume. Robolectric can
+        // give the test context and the AndroidViewModel different application instances.
+        val repository = activity.library.repository
+        val store = repository.store
+        val channel = Channel(id = "channel-6", sourceId = "fixture", key = "6", name = "Test station")
+        try {
+            controller.use {
+                store.writableDatabase.execSQL("INSERT INTO sources(id,name,type,connection,syncedAt) VALUES('fixture','Local test','xtream','test',?)",
+                    arrayOf(System.currentTimeMillis()))
+                store.stage(listOf(channel))
+                store.commitCatalogue("fixture")
+                repository.rememberTvChannel(channel.id)
+                assertEquals(channel.id, repository.tvStartupChannel()?.id)
+                repository.changed()
+                it.start().resume().visible()
+                compose.waitForIdle()
+                verify(activity, channel)
+            }
+        } finally {
+            store.deleteSource("fixture")
+            repository.preferences.edit().remove("tv.lastPlayed").commit()
+        }
+    }
+
+    @Test fun openingTheLauncherRestoresLiveTvAndBackFocusesTheSameChannel() {
+        withSavedChannel(Intent.ACTION_MAIN) { activity, channel ->
+            val player = activity.playback
+            compose.waitUntil(10000) {
+                compose.waitForIdle()
+                player.state.value.playing != null
+            }
+            assertEquals(channel.id, player.state.value.playing?.item?.id)
+            assertTrue(player.state.value.fullscreen && !player.state.value.guide)
+            compose.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+            val guideChannel = hasContentDescription(channel.name) and hasClickAction()
+            compose.waitUntil(10000) { compose.onAllNodes(guideChannel).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(guideChannel).assertIsFocused()
+        }
+    }
+
+    @Test fun openingDownloadsDoesNotTuneTheSavedChannel() {
+        withSavedChannel(OfflineDownloadService.Show) { activity, _ ->
+            assertEquals(Section.Offline, activity.library.state.value.section)
+            assertNull(activity.playback.state.value.playing)
         }
     }
 }

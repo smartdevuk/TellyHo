@@ -13,6 +13,25 @@ internal fun List<Favourite>.hasChannelsFor(source: String) =
 
 internal val LibraryState.hasTvFavourites: Boolean get() = favourites.hasChannelsFor(filters.source)
 
+// A recent channel, a search result or a different stream version can sit outside the saved guide.
+// Show its own group for this visit without replacing the viewer's saved selection.
+internal fun LibraryStore.tvGuideDestination(filters: Filters, target: String, favourites: List<Favourite>): Filters {
+    if (filters.search.isNotBlank()) return filters
+    val channel = item(target)?.takeIf { it.available && it.type == "live" } ?: return filters
+    val inGroup = when {
+        filters.favourites -> favourites.none { it.channel != null } || favourites.any { it.itemId == target }
+        filters.collection.isNotEmpty() -> readableDatabase.rawQuery(
+            "SELECT 1 FROM collection_members WHERE collectionId=? AND itemId=?", arrayOf(filters.collection, target)
+        ).use { it.moveToFirst() }
+        else -> filters.selectedGroups.isEmpty() || channel.category in filters.selectedGroups
+    }
+    val sourceMatches = filters.source.isBlank() || filters.source == channel.sourceId
+    val catchup = filters.catchup && channel.catchupDays > 0
+    if (sourceMatches && inGroup) return filters.copy(catchup = catchup)
+    return Filters(source = if (filters.source.isBlank()) "" else channel.sourceId, favourites = false,
+        category = channel.category, catchup = catchup)
+}
+
 // A playlist refresh may move a row across the page boundary. Never give a lazy list two identical keys.
 internal fun List<Channel>.appendTvPage(page: List<Channel>, reload: () -> List<Channel>): List<Channel> {
     if (page.isEmpty()) return this + page

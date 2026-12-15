@@ -30,12 +30,47 @@ class FireTvGuideSession {
     internal var inRail by mutableStateOf(false)
     internal var request by mutableIntStateOf(0)
     internal var tools by mutableStateOf(false)
+    var groups by mutableStateOf(false)
+        private set
+    internal var showGroupSearch by mutableStateOf(false)
     internal var inTimeline by mutableStateOf(false)
         private set
     var highlighted by mutableStateOf<Pair<Channel, Programme?>?>(null)
         internal set
 
-    fun openTools() { tools = true }
+    fun openTools() {
+        groups = false
+        showGroupSearch = false
+        tools = true
+    }
+
+    fun openGroups() {
+        inRail = false
+        tools = false
+        showGroupSearch = false
+        groups = true
+    }
+
+    fun closeGroups() {
+        groups = false
+        tools = false
+        focusGrid()
+    }
+
+    fun openGroupSearch() {
+        groups = false
+        tools = false
+        showGroupSearch = true
+    }
+
+    internal fun browsingAwayFromNow(clock: Long, library: LibraryState): Boolean {
+        val at = timeline ?: return false
+        val channel = highlighted?.first?.takeIf { it.id == position?.channelId }
+        val programme = if (channel == null) null else library.guideListings(channel)
+            .firstOrNull { it.current(at) }
+        // Gaps have no programme boundaries. Treat the current half-hour as the live slot.
+        return programme?.let { !it.current(clock) } ?: (at / 1_800_000 != clock / 1_800_000)
+    }
     internal fun rememberPosition(position: GuidePosition) {
         this.position = position
         inTimeline = position.time != null
@@ -74,9 +109,11 @@ class FireTvGuideSession {
         }
     }
     fun focusGrid() { inRail = false; request++ }
-    fun focusRail() { inRail = true; tools = false; request++ }
+    fun focusRail() { inRail = true; groups = false; tools = false; showGroupSearch = false; request++ }
     fun focusChannel(id: String, time: Long? = null) {
+        groups = false
         tools = false
+        showGroupSearch = false
         requestedChannel = GuidePosition(id, time, time)
         highlighted = null
         focusGrid()
@@ -208,8 +245,8 @@ internal class FireTvGuideNavigation(private val scope: CoroutineScope, private 
             if (native.repeatCount > 2 && native.eventTime - lastRepeat < interval) return true
             lastRepeat = native.eventTime
             val adjacent = (row + direction).coerceIn(channels.indices)
-            if (row == 0 && position.time == null && event.key == Key.DirectionUp && native.repeatCount == 0) {
-                pageBoundary = null
+            if (row == 0 && event.key == Key.DirectionUp && native.repeatCount == 0) {
+                suspendFocus()
                 toolbar()
             } else if (row + direction > channels.lastIndex && hasMore) {
                 if (pageBoundary == null) {

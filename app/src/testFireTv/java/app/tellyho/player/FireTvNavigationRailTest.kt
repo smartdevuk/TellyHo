@@ -58,10 +58,12 @@ class FireTvNavigationRailTest {
         }
         waitForSection(Section.Guide) { it.items.size == 8 && activity.playback.state.value.error.isNotEmpty() }
         press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
         compose.onNodeWithContentDescription("TV guide").assertIsFocused()
         compose.onNodeWithContentDescription("Discover").assertDoesNotExist()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithContentDescription("Live TV").assertIsFocused()
+        compose.onNodeWithContentDescription("Live search").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithContentDescription("Films").assertIsFocused()
         compose.runOnIdle {
@@ -159,6 +161,8 @@ class FireTvNavigationRailTest {
         compose.onNodeWithContentDescription("Channel 5 FHD").performSemanticsAction(SemanticsActions.RequestFocus)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithText("Programme 5").assertIsFocused()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithContentDescription("TV guide").assertIsFocused()
         press(KeyEvent.KEYCODE_MENU)

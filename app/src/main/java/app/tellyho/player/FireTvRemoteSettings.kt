@@ -62,6 +62,7 @@ internal data class FireTvRemoteSettings(
     val historyDelaySeconds: Int = 10,
     val showHints: Boolean = true,
     val scrollSpeed: FireTvScrollSpeed = FireTvScrollSpeed.Normal,
+    val openLastChannel: Boolean = true,
     private val custom: Map<FireTvButton, FireTvAction> = emptyMap(),
 ) {
     fun action(button: FireTvButton): FireTvAction = when (preset) {
@@ -103,6 +104,7 @@ internal data class FireTvRemoteSettings(
             putInt(remoteKey + "count", recentCount)
             putInt(remoteKey + "delay", historyDelaySeconds)
             putBoolean(remoteKey + "hints", showHints)
+            putBoolean(remoteKey + "openLast", openLastChannel)
             FireTvButton.entries.forEach { putString(remoteKey + it.name, custom[it]?.name) }
         }
     }
@@ -124,6 +126,7 @@ internal data class FireTvRemoteSettings(
                 recentCount = preferences.getInt(remoteKey + "count", 0).takeIf { it in channelCounts } ?: defaults.recentCount,
                 historyDelaySeconds = preferences.getInt(remoteKey + "delay", -1).takeIf { it in historyDelays } ?: defaults.historyDelaySeconds,
                 showHints = preferences.getBoolean(remoteKey + "hints", defaults.showHints),
+                openLastChannel = preferences.getBoolean(remoteKey + "openLast", defaults.openLastChannel),
                 custom = assignments,
             )
         }
@@ -159,6 +162,9 @@ internal data class FireTvRemoteSettings(
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Behaviour", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                RemoteChoice("On launch", settings.openLastChannel, listOf(true, false), { if (it) "Last channel" else "Home" }) {
+                    applySettings(settings.copy(openLastChannel = it))
+                }
                 RemoteChoice("Scrolling speed", settings.scrollSpeed, FireTvScrollSpeed.entries, { it.name }) {
                     applySettings(settings.copy(scrollSpeed = it))
                 }
@@ -179,7 +185,7 @@ internal data class FireTvRemoteSettings(
 
         HorizontalDivider(color = Line, modifier = Modifier.padding(vertical = 5.dp))
         Text("TV guide", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-        Text("Menu opens Quick filters. Hold Left for channel names, then hold Select to toggle a favourite. Rewind and Fast Forward move a page. Hold Back for full screen.",
+        Text("Back returns to now, then opens groups, then the main menu. Hold Back for full screen. Menu opens Quick filters. Hold Left for channel names, then hold Select to toggle a favourite. In groups, hold Select to pin. Rewind and Fast Forward move a page.",
             fontSize = 12.sp, lineHeight = 17.sp, color = Muted)
     }
 

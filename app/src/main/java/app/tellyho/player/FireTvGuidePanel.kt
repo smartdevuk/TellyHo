@@ -3,7 +3,6 @@ package app.tellyho.player
 import android.content.SharedPreferences
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,20 +25,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import kotlin.math.roundToLong
 
 internal enum class GuideTool(val title: String, val icon: ImageVector) {
     Favourites("Favourites", Icons.Outlined.Favorite),
@@ -68,42 +66,52 @@ private fun groupTitle(state: LibraryState): String {
     }
 }
 
-@Composable internal fun FireTvGuideBar(state: LibraryState, hints: Boolean, scroll: ScrollState, anchor: Long,
-                                       pixelsPerMinute: Float, session: FireTvGuideSession, focus: FocusRequester,
+@Composable private fun GuideBarAction(label: String, icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier,
+                                      active: Boolean? = null, iconDescription: String? = null) {
+    var focused by remember { mutableStateOf(false) }
+    val colour = when {
+        focused -> Background
+        active == true -> Mint
+        else -> Foreground
+    }
+    val surface = when {
+        focused -> Mint
+        active == true -> Selection
+        else -> Panel
+    }
+    Row(modifier.height(30.dp).clip(RoundedCornerShape(8.dp)).background(surface)
+        .focusProperties { canFocus = true }.onFocusChanged { focused = it.isFocused }
+        .semantics { if (active != null) selected = active }
+        .clickable(onClick = onClick).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(icon, iconDescription, Modifier.size(15.dp), tint = if (focused) Background else if (active == false) Muted else Mint)
+        Text(label, color = colour, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+            overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable internal fun FireTvGuideBar(state: LibraryState, hints: Boolean, session: FireTvGuideSession,
+                                       focus: FocusRequester, tools: FocusRequester,
                                        toggleFavourites: () -> Unit, toggleCatchup: () -> Unit, openGroups: () -> Unit,
                                        clear: () -> Unit, gridAvailable: Boolean, panelOpen: Boolean) {
-    val day by remember(scroll, anchor, pixelsPerMinute) {
-        val zone = ZoneId.systemDefault()
-        derivedStateOf(structuralEqualityPolicy()) {
-            Instant.ofEpochMilli(anchor + (scroll.value * 60_000.0 / pixelsPerMinute).roundToLong()).atZone(zone).toLocalDate()
-        }
-    }
     LaunchedEffect(session.request, gridAvailable, panelOpen) {
         if (!gridAvailable && !panelOpen && !session.inRail) focus.requestFocus()
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val wide = maxWidth >= 750.dp
-        Row(Modifier.fillMaxWidth().height(46.dp).onPreviewKeyEvent {
+        val wide = maxWidth >= 760.dp
+        Row(Modifier.fillMaxWidth().height(36.dp).onPreviewKeyEvent {
             if (it.key != Key.DirectionDown || !gridAvailable) false else {
                 if (it.type == KeyEventType.KeyDown) session.focusGrid()
                 true
             }
-        }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.focusRequester(focus)) {
-                Choice("Favourites", state.filters.favourites, toggleFavourites)
-            }
-            Choice("Catch-up", state.filters.catchup, toggleCatchup)
+        }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            GuideBarAction("Favourites", if (state.filters.favourites) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
+                toggleFavourites, Modifier.focusRequester(focus), state.filters.favourites)
+            GuideBarAction("Catch-up", Icons.Outlined.History, toggleCatchup, active = state.filters.catchup)
             val search = state.filters.search
-            Row(Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(9.dp))
-                .fireTvFocus().clickable(onClick = if (search.isBlank()) openGroups else clear).padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Icon(if (search.isBlank()) Icons.Outlined.GridView else Icons.Outlined.Close,
-                    if (search.isBlank()) "Open groups" else "Clear search", Modifier.size(16.dp), tint = Mint)
-                Text(search.ifBlank { groupTitle(state) }, Modifier.weight(1f, fill = false), color = Foreground,
-                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Text(day.format(DateTimeFormatter.ofPattern("EEE d MMM")), color = Foreground, fontSize = 13.sp,
-                fontWeight = FontWeight.Medium, maxLines = 1)
+            GuideBarAction(search.ifBlank { groupTitle(state) }, if (search.isBlank()) Icons.Outlined.GridView else Icons.Outlined.Close,
+                if (search.isBlank()) openGroups else clear, Modifier.weight(1f),
+                iconDescription = if (search.isBlank()) "Open groups" else "Clear search")
             if (hints && wide && gridAvailable) {
                 val hint = when {
                     session.inTimeline -> "Hold ←  Channels"
@@ -113,13 +121,8 @@ private fun groupTitle(state: LibraryState): String {
                 Text(hint, Modifier.width(176.dp), color = Muted, fontSize = 12.sp, maxLines = 1, softWrap = false,
                     overflow = TextOverflow.Ellipsis)
             }
-            Row(Modifier.height(34.dp).clip(RoundedCornerShape(9.dp)).background(Selection)
-                .fireTvFocus().clickable(onClick = session::openTools).padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Outlined.Menu, if (hints && wide) null else "Menu", Modifier.size(16.dp), tint = Mint)
-                if (hints && wide) Text("Menu  ·", color = Mint, fontSize = 13.sp)
-                Text("Quick filters", color = Mint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            }
+            GuideBarAction("Quick filters", Icons.Outlined.Menu, session::openTools,
+                Modifier.focusRequester(tools).focusProperties { right = FocusRequester.Cancel }, iconDescription = "Menu")
         }
     }
 }

@@ -1,11 +1,14 @@
 package app.tellyho.player
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -27,9 +30,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
@@ -59,6 +65,44 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 private data class GuideFetchBand(val firstRow: Int, val lastRow: Int, val offset: Int, val viewport: Int)
+
+// Only the horizontal scroller uses this. The grid keeps vertical focus scrolling, but long
+// programmes spanning several hours must not drag every other row back to their starting time.
+@OptIn(ExperimentalFoundationApi::class)
+private object TvGuideTimeline : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = 0f
+}
+
+private fun Modifier.visibleTitle(scroll: ScrollState, left: Float): Modifier =
+    layout { measurable, constraints ->
+        val offset = left.dp.roundToPx() - scroll.value
+        val inset = (-offset).coerceIn(0, constraints.maxWidth)
+        val viewport = scroll.viewportSize.takeIf { it > 0 } ?: constraints.maxWidth
+        val available = minOf(constraints.maxWidth - inset, (viewport - offset.coerceAtLeast(0)).coerceAtLeast(0))
+        val label = measurable.measure(constraints.copy(minWidth = 0, maxWidth = available))
+        layout(constraints.maxWidth, label.height) { label.place(inset, 0) }
+    }
+
+// Keep the clock legible on both sides of a half-hour mark. Avoid partial digits at a scrolled edge.
+private fun Modifier.visibleClock(scroll: ScrollState, left: Float, nowOffset: Float? = null): Modifier =
+    layout { measurable, constraints ->
+        val label = measurable.measure(constraints)
+        val x = left.dp.roundToPx() - scroll.value
+        val liveX = nowOffset?.dp?.roundToPx()?.minus(scroll.value)
+        val overlaps = liveX != null && liveX < x + label.width + 4.dp.roundToPx() && x < liveX + 47.dp.roundToPx()
+        layout(label.width, label.height) {
+            if (!overlaps && x >= 0 && x + label.width <= scroll.viewportSize) label.place(0, 0)
+        }
+    }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable private fun GuideTimeline(scroll: ScrollState, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+    if (BuildConfig.IS_FIRE_TV) {
+        CompositionLocalProvider(LocalBringIntoViewSpec provides TvGuideTimeline) {
+            Box(modifier.horizontalScroll(scroll), content = content)
+        }
+    } else Box(modifier.horizontalScroll(scroll), content = content)
+}
 
 private enum class GuideSize(val label: String, val normalHeight: Int, val landscapeHeight: Int, val titleSize: Int) {
     Compact("Compact", 48, 48, 11),
@@ -169,7 +213,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                            fromStart: (Channel, Programme) -> Unit = { channel, programme -> play(channel, programme) },
                            tvSession: FireTvGuideSession? = null, returnToVideo: (() -> Unit)? = null,
                            playingProgramme: Programme? = null, openMainMenu: (() -> Unit)? = null,
-                           setupFavourites: (() -> Unit)? = null) {
+                           setupFavourites: (() -> Unit)? = null, externalGroups: Boolean = false) {
     val window = LocalWindowInfo.current.containerSize
     val windowWidth = with(LocalDensity.current) { window.width.toDp() }
     val windowHeight = with(LocalDensity.current) { window.height.toDp() }
@@ -182,7 +226,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
     }
     val preferences = remember(context) { context.getSharedPreferences("guide", android.content.Context.MODE_PRIVATE) }
     var size by remember(preferences) { mutableStateOf(GuideSize.entries.firstOrNull { it.name == preferences.getString("size", null) } ?: GuideSize.Standard) }
-    val quickRows = compact || size == GuideSize.Compact
+    val quickRows = session != null || compact || size == GuideSize.Compact
     val changingGroup = session != null && state.displayedGuideFilters != null && state.filters.copy(limit = 0) != state.displayedGuideFilters
     val anchor = state.guideAnchor
     val density = LocalDensity.current.density
@@ -190,11 +234,20 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
     val timelineEnd = anchor + timelineMinutes * 60_000L
     val lastTick = timelineMinutes / 30 - 1
     // Keep the measured width within Compose's packed constraints even at very high display densities.
-    val minuteWidth = minOf(if (windowWidth < 600.dp) 2.5f else 3.8f, 250_000f / timelineMinutes / density)
+    val preferredWidth = when {
+        session != null -> ((windowWidth.value - 190f) / 128f).coerceIn(4.2f, 12f)
+        windowWidth < 600.dp -> 2.5f
+        else -> 3.8f
+    }
+    val minuteWidth = minOf(preferredWidth, 250_000f / timelineMinutes / density)
     val timelineWidth = timelineMinutes * minuteWidth
     val pixelsPerMinute = minuteWidth * density
     val scroll = remember(anchor, state.guideJump, pixelsPerMinute) {
-        ScrollState(((state.guideStart - anchor) / 60_000.0 * pixelsPerMinute).roundToInt().coerceAtLeast(0))
+        val clock = System.currentTimeMillis()
+        val openAtNow = session != null && (state.guideStart == clock / 3_600_000 * 3_600_000 ||
+            kotlin.math.abs(state.guideStart - clock) < 30_000)
+        val start = if (openAtNow) clock - 8 * 60_000 else state.guideStart
+        ScrollState(((start - anchor) / 60_000.0 * pixelsPerMinute).roundToInt().coerceAtLeast(0))
     }
     var menu by remember { mutableStateOf<GuideMenu?>(null) }
     // A retained channel key may jump far down the new list when leaving a collection.
@@ -212,7 +265,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
     }
     var programmeMenu by remember { mutableStateOf<Pair<Channel, Programme>?>(null) }
     var emptySlot by remember { mutableStateOf<Channel?>(null) }
-    var groupPanel by remember { mutableStateOf(false) }
+    val groupPanel = session?.groups == true
     val now by produceState(System.currentTimeMillis()) { while (true) { value = System.currentTimeMillis(); kotlinx.coroutines.delay(15_000) } }
     val searched = state.filters.search.isNotBlank()
     val searchTerm = @Composable { modifier: Modifier ->
@@ -247,11 +300,26 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
     fun jump(time: Long) {
         val at = time.coerceAtLeast(now - 30L * 86_400_000)
         if (session != null) {
-            session.timeline = at
-            session.position?.let { session.rememberPosition(GuidePosition(it.channelId, at)) }
-            session.focusGrid()
+            session.position?.let { session.focusChannel(it.channelId, at) } ?: session.focusGrid()
         }
         guideTime(at)
+    }
+    if (session != null) {
+        LaunchedEffect(session.showGroupSearch) {
+            if (session.showGroupSearch) {
+                session.showGroupSearch = false
+                menu = GuideMenu.Groups
+            }
+        }
+        BackHandler(enabled = !session.inRail && !session.tools && !groupPanel && menu == null &&
+            emptySlot == null && programmeMenu == null) {
+            val clock = System.currentTimeMillis()
+            val start = anchor + (scroll.value * 60_000.0 / pixelsPerMinute).roundToLong()
+            val end = start + (scroll.viewportSize * 60_000.0 / pixelsPerMinute).roundToLong()
+            val away = session.browsingAwayFromNow(clock, state) || (scroll.viewportSize > 0 && clock !in start until end)
+            if (!changingGroup && state.items.isNotEmpty() && away) jump(clock)
+            else session.openGroups()
+        }
     }
     val menuKey = if (session == null) Modifier else Modifier.onPreviewKeyEvent {
         val key = it.nativeKeyEvent
@@ -263,11 +331,12 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         }
     }
     val toolbar = remember { FocusRequester() }
+    val quickFilters = remember { FocusRequester() }
     val panelOpen = session != null && (session.tools || groupPanel)
     GuideSurface(modifier, session != null, menuKey, panel = {
-        if (session != null && settings != null && panelOpen) {
+        if (session != null && settings != null && panelOpen && !(groupPanel && externalGroups)) {
             fun dismiss() {
-                groupPanel = false
+                if (groupPanel) session.closeGroups()
                 session.tools = false
             }
             FireTvGuidePanel(state, groupPanel, returnToVideo != null, setupFavourites != null,
@@ -286,7 +355,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                         GuideTool.Catchup -> { filter { it.copy(catchup = !it.catchup) }; session.focusGrid() }
                         GuideTool.ClearSearch -> { filter { it.copy(search = "") }; session.focusGrid() }
                         GuideTool.Video -> returnToVideo?.invoke()
-                        GuideTool.Groups -> groupPanel = true
+                        GuideTool.Groups -> session.openGroups()
                         GuideTool.AllGroups -> menu = GuideMenu.Groups
                         GuideTool.Now -> jump(System.currentTimeMillis())
                         GuideTool.Previous, GuideTool.Next -> jump(Instant.ofEpochMilli(cursor).atZone(ZoneId.systemDefault())
@@ -299,9 +368,9 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         }
     }) {
         if (session != null) {
-            FireTvGuideBar(state, settings?.showHints == true, scroll, anchor, pixelsPerMinute, session, toolbar,
+            FireTvGuideBar(state, settings?.showHints == true, session, toolbar, quickFilters,
                 toggleFavourites = ::toggleFavourites, toggleCatchup = { filter { it.copy(catchup = !it.catchup) } },
-                openGroups = { groupPanel = true }, clear = { filter { it.copy(search = "") } },
+                openGroups = session::openGroups, clear = { filter { it.copy(search = "") } },
                 gridAvailable = !changingGroup && state.items.isNotEmpty(), panelOpen = panelOpen)
         } else if (compact) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -350,8 +419,16 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     else filter { Filters(favourites = false) }
                 })
         } else {
-            val channelWidth = if (windowWidth < 600.dp) 58.dp else 156.dp
-            val rowHeight = (if (compact) size.landscapeHeight else size.normalHeight).dp
+            val channelWidth = if (session != null) 170.dp else if (windowWidth < 600.dp) 58.dp else 156.dp
+            val rowHeight = when {
+                session != null -> when (size) {
+                    GuideSize.Compact -> 34.dp
+                    GuideSize.Standard -> 39.dp
+                    GuideSize.Comfortable -> 49.dp
+                }
+                compact -> size.landscapeHeight.dp
+                else -> size.normalHeight.dp
+            }
             val labelWidth = with(LocalDensity.current) { scroll.viewportSize.takeIf { it > 0 }?.toDp() ?: windowWidth }
             val renderTicks by remember(scroll, pixelsPerMinute, window.width) {
                 derivedStateOf(structuralEqualityPolicy()) {
@@ -499,26 +576,43 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                 val layout = rows.layoutInfo
                 val pageSize = ((layout.viewportEndOffset - layout.viewportStartOffset) / (rowHeight.value * density)).toInt().coerceAtLeast(1)
                 remote.key(it, state.items, entryTime(), timelineEnd, !state.guideEnd && state.items.size >= state.filters.limit,
-                    pageSize, ::schedule, more, { groupPanel = true }, { toolbar.requestFocus() }, ::choose)
+                    pageSize, ::schedule, more, { session?.openGroups() },
+                    { if (session?.inTimeline == true) quickFilters.requestFocus() else toolbar.requestFocus() }, ::choose)
             }
             val nowOffset = ((now - anchor) / 60_000f * minuteWidth)
             Column(Modifier.weight(1f).then(gridKeys).semantics { contentDescription = "TV guide grid" }.border(1.dp, Line, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))) {
-                Row(Modifier.fillMaxWidth().height(if (compact) 29.dp else 33.dp).background(Panel)) {
+                Row(Modifier.fillMaxWidth().height(if (remote != null) 23.dp else if (compact) 29.dp else 33.dp).background(Panel)) {
                     Box(Modifier.width(channelWidth).fillMaxHeight().border(width = 1.dp, color = Line), contentAlignment = Alignment.CenterStart) {
-                        if (remote != null) Spacer(Modifier.size(1.dp).clearAndSetSemantics {}.then(remote.parkingTarget()))
-                        Text(if (channelWidth < 70.dp) "TV" else "CHANNELS · ${state.items.size}", color = Muted, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, modifier = Modifier.padding(start = 12.dp))
+                        if (remote != null) {
+                            Spacer(Modifier.size(1.dp).clearAndSetSemantics {}.then(remote.parkingTarget()))
+                            val date by remember(scroll, anchor, pixelsPerMinute, locale, zone, now, session) {
+                                val formatter = DateTimeFormatter.ofPattern("EEE d MMM", locale)
+                                derivedStateOf(structuralEqualityPolicy()) {
+                                    val start = anchor + (scroll.value * 60_000.0 / pixelsPerMinute).roundToLong()
+                                    val end = start + (scroll.viewportSize * 60_000.0 / pixelsPerMinute).roundToLong()
+                                    val cursor = session?.takeIf { it.inTimeline }?.highlighted?.second?.takeUnless { it.current(now) }
+                                    val day = cursor?.start ?: now.takeIf { it in start until end } ?: start
+                                    Instant.ofEpochMilli(day).atZone(zone).toLocalDate().format(formatter)
+                                }
+                            }
+                            Text(date, color = Foreground, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
+                                modifier = Modifier.padding(start = 10.dp))
+                        } else Text(if (channelWidth < 70.dp) "TV" else "CHANNELS · ${state.items.size}", color = Muted, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, modifier = Modifier.padding(start = 12.dp))
                     }
                     Box(Modifier.weight(1f).semantics { contentDescription = "Guide timeline" }.horizontalScroll(scroll)) {
                         Box(Modifier.width(timelineWidth.dp).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
                             for (tick in renderTicks) key(tick) {
                                 val tickOffset = tick * 30 * minuteWidth
-                                if (nowOffset !in (tickOffset - 40f)..(tickOffset + 43f)) {
+                                if (remote != null || nowOffset !in (tickOffset - 40f)..(tickOffset + 43f)) {
                                     val label = remember(anchor, tick, timeFormat) { timeFormat.format(Instant.ofEpochMilli(anchor + tick * 1_800_000L)) }
-                                    Text(label, color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.offset(x = tickOffset.dp).padding(start = 7.dp))
+                                    val tickVisibility = if (remote != null) Modifier.visibleClock(scroll, tickOffset, nowOffset) else Modifier
+                                    Text(label, color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.offset(x = tickOffset.dp).then(tickVisibility).padding(start = 7.dp))
                                 }
                             }
                             if (nowOffset >= 0 && nowOffset < timelineWidth) Text(timeFormat.format(Instant.ofEpochMilli(now)), color = Background, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                                modifier = Modifier.offset(x = nowOffset.dp).background(Mint, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 3.dp))
+                                modifier = Modifier.offset(x = nowOffset.dp)
+                                    .then(if (remote != null) Modifier.visibleClock(scroll, nowOffset) else Modifier)
+                                    .background(Mint, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 3.dp))
                         }
                     }
                 }
@@ -555,28 +649,51 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                             if (scroll.viewportSize <= 0) return@LaunchedEffect
                             val left = (((slotProgramme?.start ?: at) - anchor) / 60_000.0 * pixelsPerMinute).roundToInt()
                             val right = (((slotProgramme?.end ?: (at + 1_800_000)) - anchor) / 60_000.0 * pixelsPerMinute).roundToInt()
-                            if (right <= scroll.value) scroll.scrollTo(left.coerceAtLeast(0))
-                            else if (left >= scroll.value + scroll.viewportSize) scroll.scrollTo(minOf(left, right - scroll.viewportSize).coerceAtLeast(0))
+                            val slotX = ((at - anchor) / 60_000.0 * pixelsPerMinute).roundToInt()
+                            val windowEnd = scroll.value + scroll.viewportSize
+                            val visible = minOf(right, windowEnd) - maxOf(left, scroll.value)
+                            val minimum = minOf(right - left, (140 * density).roundToInt())
+                            val onAir = slotProgramme?.current(now) == true && kotlin.math.abs(at - now) < 60_000
+                            if (slotX !in scroll.value until windowEnd || !onAir && visible < minimum) {
+                                // Reveal enough of the title even when a long programme peeks in at the edge.
+                                val first = (slotX - scroll.viewportSize + minimum).coerceAtMost(slotX)
+                                val target = if (slotX < scroll.value) maxOf(left, slotX - scroll.viewportSize / 4)
+                                    else maxOf(minOf(left, right - scroll.viewportSize), first)
+                                scroll.scrollTo(target.coerceAtLeast(0))
+                            }
                         }
+                        val channelFocusState = if (remote != null) remember { mutableStateOf(false) } else null
+                        val channelFocused = channelFocusState?.value == true
+                        val channelFocus = if (channelFocusState == null) Modifier else Modifier
+                            .padding(1.dp).clip(RoundedCornerShape(6.dp))
+                            .background(if (channelFocused) Mint else Color.Transparent)
+                            .focusProperties { canFocus = true }.onFocusChanged { channelFocusState.value = it.isFocused }
                         Row(Modifier.fillMaxWidth().height(rowHeight).background(if (channel.id == playingId) Selection else Panel).border(.5.dp, Line)) {
                             Row(Modifier.width(channelWidth).fillMaxHeight().semantics { contentDescription = channel.name; stateDescription = if (channel.favourite) "Favourite" else "Not a favourite" }
-                                .then(remote?.cell(channel.id, false, null, null, rowDestination?.takeIf { it.time == null }) ?: Modifier).fireTvFocus()
+                                .then(remote?.cell(channel.id, false, null, null, rowDestination?.takeIf { it.time == null }) ?: Modifier)
+                                .then(channelFocus)
                                 .combinedClickable(onClick = { watch(channel, null) }, onLongClick = { favourite(channel) }, onLongClickLabel = if (channel.favourite) "Remove favourite" else "Add favourite", hapticFeedbackEnabled = true)
                                 .padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box {
-                                    Artwork(channel.logo, channel.name, Modifier.size(if (channelWidth < 70.dp) 42.dp else 34.dp)
+                                    Artwork(channel.logo, channel.name, Modifier.size(if (remote != null) 29.dp else if (channelWidth < 70.dp) 42.dp else 34.dp)
                                         .clip(RoundedCornerShape(7.dp)).background(Tile), true, ::channelInitials)
-                                    if (channel.catchupDays > 0 && channelWidth < 70.dp) Icon(Icons.Outlined.History, "Catch-up available", tint = Mint, modifier = Modifier.size(13.dp).align(Alignment.BottomEnd).background(Panel))
+                                    if (channel.catchupDays > 0 && (remote != null || channelWidth < 70.dp)) Icon(Icons.Outlined.History, "Catch-up available", tint = Mint, modifier = Modifier.size(13.dp).align(Alignment.BottomEnd).background(Panel))
                                     if (channel.favourite) Icon(Icons.Outlined.Favorite, null, tint = Mint, modifier = Modifier.size(12.dp).align(Alignment.TopEnd).background(Panel, RoundedCornerShape(3.dp)))
                                 }
-                                if (channelWidth > 70.dp) {
+                                if (remote != null) {
+                                    Text(channel.name, Modifier.weight(1f).padding(start = 7.dp),
+                                        fontSize = if (size == GuideSize.Comfortable) 14.sp else 12.sp,
+                                        maxLines = if (size == GuideSize.Compact) 1 else 2,
+                                        color = if (channelFocused) Background else if (channel.id == playingId) Mint else Foreground,
+                                        fontWeight = FontWeight.SemiBold, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
+                                } else if (channelWidth > 70.dp) {
                                     Column(Modifier.weight(1f).padding(start = 7.dp)) {
                                         Text(channel.name, fontSize = if (size == GuideSize.Comfortable) 13.sp else 11.sp, maxLines = if (quickRows) 1 else 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
                                         if (channel.catchupDays > 0) Text("◷ ${channel.catchupDays} days", color = Mint, fontSize = 10.sp)
                                     }
                                 }
                             }
-                            Box(Modifier.weight(1f).horizontalScroll(scroll)) {
+                            GuideTimeline(scroll, Modifier.weight(1f)) {
                                 Box(Modifier.width(timelineWidth.dp).fillMaxHeight()) {
                                     @Composable fun programmeCell(programme: Programme?, selected: GuidePosition? = null) {
                                         val at = selected?.time ?: anchor
@@ -586,26 +703,35 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                                         val right = ((until - anchor) / 60_000f * minuteWidth).coerceAtMost(timelineWidth)
                                         val width = if (programme == null) (right - left).coerceIn(1f, 140f) else (right - left).coerceAtLeast(1f)
                                         val live = programme?.current(now) == true
-                                        val shape = RoundedCornerShape(7.dp)
+                                        val shape = RoundedCornerShape(if (remote == null) 7.dp else 5.dp)
+                                        val focusState = if (remote != null) remember { mutableStateOf(false) } else null
+                                        val focused = focusState?.value == true
+                                        val focus = if (focusState == null) Modifier else Modifier
+                                            .focusProperties { canFocus = true }.onFocusChanged { focusState.value = it.isFocused }
+                                        val tile = when {
+                                            focused -> Mint
+                                            live -> Selection
+                                            else -> Tile
+                                        }
                                         // This node keeps native focus when a selected gap fills or its show is replaced.
                                         Box(Modifier.offset {
                                             val x = if (programme != null) left.dp.roundToPx() else ((at - anchor) / 60_000.0 * pixelsPerMinute).roundToInt().coerceIn(
                                                 left.dp.roundToPx(), (right - width).dp.roundToPx().coerceAtLeast(left.dp.roundToPx()))
                                             IntOffset(x, 0)
-                                        }.width(width.dp).padding(2.dp).fillMaxHeight().clip(shape)
-                                            .background(if (live) Selection else Tile)
+                                        }.width(width.dp).padding(if (remote == null) 2.dp else 1.dp).fillMaxHeight().clip(shape)
+                                            .background(tile)
                                             .drawBehind {
                                                 if (live) {
                                                     val bar = 2.dp.toPx()
                                                     val progress = ((nowOffset - left) / width).coerceIn(0f, 1f)
-                                                    drawRect(Mint.copy(alpha = .78f),
+                                                    drawRect(if (focused) Background.copy(alpha = .55f) else Mint.copy(alpha = .78f),
                                                         androidx.compose.ui.geometry.Offset(0f, this.size.height - bar),
                                                         androidx.compose.ui.geometry.Size(this.size.width * progress, bar))
                                                 }
                                             }
-                                            .border(.5.dp, if (live) Mint.copy(alpha = .35f) else Line, shape)
+                                            .border(.5.dp, if (focused) Mint else if (live) Mint.copy(alpha = .35f) else Line, shape)
                                             .then(remote?.cell(channel.id, true, programme, selected, requestedSlot?.takeIf { selected != null }) ?: Modifier)
-                                            .fireTvFocus()
+                                            .then(focus)
                                             .combinedClickable(onClick = {
                                                 if (remote != null) choose(channel, programme, true, false)
                                                 else if (programme != null && programme.start > now) programmeMenu = channel to programme
@@ -614,15 +740,24 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                                                 { programmeMenu = channel to it }
                                             }, onLongClickLabel = "Programme options"), contentAlignment = Alignment.CenterStart) {
                                             // Translate only the label during a fling. Cell boundaries, time and focus remain anchored.
-                                            if (programme == null) Text(if (channel.id in fetching) "Loading listings…" else "No programme information",
-                                                color = Muted, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 7.dp))
-                                            else Column(Modifier.offset {
+                                            if (programme == null) {
+                                                val message = if (channel.id in fetching) "Loading listings…" else "No programme information"
+                                                if (remote == null) Text(message, color = Muted, fontSize = 10.sp,
+                                                    modifier = Modifier.padding(horizontal = 7.dp))
+                                                else Text(message, color = if (focused) Background else Muted, fontSize = 12.sp,
+                                                    maxLines = 2, lineHeight = 14.sp, overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 7.dp))
+                                            } else Column((if (remote != null) Modifier.visibleTitle(scroll, left) else Modifier.offset {
                                                 IntOffset((scroll.value - left.dp.roundToPx()).coerceAtLeast(0), 0)
-                                            }.widthIn(max = labelWidth).padding(horizontal = 7.dp, vertical = 3.dp),
+                                            }.widthIn(max = labelWidth)).padding(horizontal = 7.dp, vertical = if (remote != null) 1.dp else 3.dp),
                                                 verticalArrangement = Arrangement.Center) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Text(programme.title, fontSize = size.titleSize.sp, color = Foreground, fontWeight = if (live) FontWeight.SemiBold else FontWeight.Medium, maxLines = if (quickRows) 1 else 2, lineHeight = (size.titleSize + 3).sp, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                                    if (state.reminders.any { it.matches(channel, programme) }) Icon(Icons.Outlined.NotificationsActive, "Reminder set", tint = Mint, modifier = Modifier.size(13.dp))
+                                                    val fontSize = if (remote != null) maxOf(size.titleSize, 13) else size.titleSize
+                                                    val lines = if (remote != null && size != GuideSize.Compact) 2 else if (quickRows) 1 else 2
+                                                    Text(programme.title, fontSize = fontSize.sp, color = if (focused) Background else Foreground,
+                                                        fontWeight = if (focused || live) FontWeight.SemiBold else FontWeight.Medium, maxLines = lines,
+                                                        lineHeight = (fontSize + 3).sp, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                                    if (state.reminders.any { it.matches(channel, programme) }) Icon(Icons.Outlined.NotificationsActive, "Reminder set", tint = if (focused) Background else Mint, modifier = Modifier.size(13.dp))
                                                 }
                                                 if (!quickRows) {
                                                     val times = remember(programme.start, programme.end, timeFormat) {
@@ -652,7 +787,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                                             if (source != null && !pending && !BuildConfig.IS_FIRE_TV) SmallIcon(Icons.Outlined.Refresh, "Refresh ${source.name} listings", tint = Mint) { refresh(source) }
                                         }
                                     }
-                                    if (nowOffset >= 0 && nowOffset < timelineWidth) Box(Modifier.offset(x = nowOffset.dp).width(1.dp).fillMaxHeight().background(Mint.copy(alpha = .5f)))
+                                    if (nowOffset >= 0 && nowOffset < timelineWidth) Box(Modifier.offset(x = nowOffset.dp).width(1.dp).fillMaxHeight().background(Mint.copy(alpha = if (remote != null) .3f else .5f)))
                                 }
                             }
                         }

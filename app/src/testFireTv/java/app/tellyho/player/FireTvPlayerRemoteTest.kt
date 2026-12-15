@@ -318,7 +318,87 @@ class FireTvGuideRemoteTest {
     @After fun clearLibrary() { compose.runOnIdle {
         compose.activity.playback.stop()
         compose.activity.library.repository.store.deleteSource("fixture")
+        resetGuidePreferences(compose.activity)
     } }
+
+    @Test fun groupsShareTheScreenWithTheOriginalPlayerAndReturnToTheSameRow() {
+        val activity = compose.activity
+        val store = activity.library.repository.store
+        val names = listOf("North Star", "Pacific Sport", "Vista", "World Report", "Arc Cinema", "Wild Planet",
+            "Signal Music", "The Workshop", "Orbit", "The Arts", "Garden Life", "Metro Arena")
+        val titles = listOf("The deep blue", "Saturday night football", "The little things", "Around the world",
+            "The long way home", "In the shadow of the mountain", "On the waterfront", "Custom classics",
+            "Our solar system", "Opening night", "The secret life of bees", "Final whistle")
+        val now = System.currentTimeMillis()
+        compose.runOnIdle {
+            resetGuidePreferences(activity)
+            val channels = seedGuide(activity).mapIndexed { index, row -> row.copy(name = names[index]) } +
+                (1..232).map { Channel(id = "station-$it", sourceId = "fixture", key = "station-$it",
+                    order = it + 8, name = "Regional TV $it", category = "Regional television $it") }
+            store.stage(channels)
+            store.commitCatalogue("fixture")
+            store.writableDatabase.execSQL("DELETE FROM programmes WHERE sourceId='fixture'")
+            val listings = channels.take(8).flatMapIndexed { index, channel ->
+                (0..5).map { offset ->
+                    val start = now - 900_000 + offset * 1_800_000L
+                    Programme("fixture", channel.epg, titles[(index + offset) % titles.size], start, start + 1_800_000,
+                        "A journey to the remotest corners of the planet in search of the world's most elusive wildlife.")
+                }
+            }
+            store.stageGuide(listings, "fixture")
+            store.commitGuide("fixture", "fixture", 3)
+            activity.library.reload()
+            activity.playback.play(channels.first())
+            activity.playback.guide(true)
+        }
+        compose.waitUntil(15000) {
+            compose.waitForIdle()
+            activity.library.state.value.categories.size == 234 && activity.playback.state.value.error.isNotBlank()
+        }
+        compose.onNodeWithContentDescription(names.first()).assertIsFocused()
+        val video = compose.runOnIdle { requireNotNull(findPlayer(activity.window.decorView)) }
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNode(hasText(titles.first()) and isFocused()).assertIsDisplayed()
+        compose.runOnIdle { captureApp(activity, "fire-tv-guide-playing") }
+        press(KeyEvent.KEYCODE_BACK)
+        val drawer = compose.onNodeWithContentDescription("Channel groups").assertIsFocused().fetchSemanticsNode()
+        assertTrue(drawer.size.height >= 500)
+        compose.onNodeWithContentDescription("TV guide grid").assertIsDisplayed()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("240").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle {
+            assertSame(video, findPlayer(activity.window.decorView))
+            captureApp(activity, "fire-tv-guide-workspace")
+            val position = IntArray(2)
+            video.getLocationInWindow(position)
+            assertTrue(position[0] >= drawer.boundsInRoot.right)
+        }
+        press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+        compose.onNodeWithContentDescription("Channel groups").assert(!hasStateDescription("All channels"))
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNode(hasText(titles.first()) and isFocused()).assertIsDisplayed()
+        compose.runOnIdle {
+            assertSame(video, findPlayer(activity.window.decorView))
+            val position = IntArray(2)
+            video.getLocationInWindow(position)
+            assertTrue(position[0] < 25)
+            activity.playback.stop()
+        }
+        compose.onNode(hasText(titles.first()) and isFocused()).assertIsDisplayed()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("240").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { captureApp(activity, "fire-tv-guide-drawer") }
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithContentDescription("Channel groups").assert(hasStateDescription("Entertainment"))
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.waitUntil(10000) {
+            compose.waitForIdle()
+            activity.library.state.value.items.size == 6
+        }
+        assertEquals("Entertainment", activity.library.state.value.filters.category)
+        compose.onNodeWithContentDescription("Channel groups").assertDoesNotExist()
+        compose.onNodeWithContentDescription("TV guide grid").assertIsDisplayed()
+    }
 
     @Test fun backOpensGuideFromAnErrorAndRemoteSelectionKeepsItOpen() {
         compose.runOnIdle {
@@ -344,6 +424,8 @@ class FireTvGuideRemoteTest {
             assertEquals("channel-2", compose.activity.playback.state.value.playing?.item?.id)
             assertTrue(compose.activity.playback.state.value.guide)
         }
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithContentDescription("Main navigation").assertIsDisplayed()
         compose.runOnIdle { assertFalse(compose.activity.playback.state.value.fullscreen) }

@@ -1,8 +1,10 @@
 package app.tellyho.player
 
 import android.content.SharedPreferences
+import android.database.sqlite.SQLiteException
 import android.view.KeyEvent
 import android.view.ViewConfiguration
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -25,8 +27,54 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal data class FireTvGroupCounts(
+    val categories: Map<String, Int>, val collections: Map<String, Int>, val favourites: Int
+) {
+    val total = categories.values.sum()
+}
+
+internal fun LibraryStore.tvGroupCounts(state: LibraryState): FireTvGroupCounts {
+    val source = state.filters.source
+    val catchup = state.filters.catchup
+    val condition = "i.type='live' AND i.available=1" +
+        (if (catchup) " AND i.catchupDays>0" else "") + (if (source.isBlank()) "" else " AND i.sourceId=?")
+    val args = if (source.isBlank()) emptyArray() else arrayOf(source)
+    fun counts(key: String, join: String = "") = readableDatabase.rawQuery(
+        "SELECT $key,COUNT(*) FROM items i $join WHERE $condition GROUP BY $key", args
+    ).use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0).orEmpty(), cursor.getInt(1)) } }
+    val favourites = state.favourites.count {
+        it.channel != null && (source.isBlank() || it.sourceId == source) && (!catchup || it.channel.catchupDays > 0)
+    }
+    return FireTvGroupCounts(counts("i.category"), if (state.collections.isEmpty()) emptyMap() else
+        counts("m.collectionId", "JOIN collection_members m ON m.itemId=i.id"), favourites)
+}
+
+@Composable internal fun FireTvGroupDrawer(library: LibraryViewModel, state: LibraryState, session: FireTvGuideSession,
+                                          rail: () -> Unit, setupFavourites: () -> Unit) {
+    BackHandler(onBack = rail)
+    val settings = remember(library) { FireTvRemoteSettings.load(library.repository.preferences) }
+    val counts by produceState<FireTvGroupCounts?>(null, state.filters.source, state.filters.catchup,
+        state.sources, state.collections, state.favourites) {
+        value = withContext(Dispatchers.IO) {
+            try { library.repository.store.tvGroupCounts(state) } catch (_: SQLiteException) { null }
+        }
+    }
+    FireTvGroupList(state, settings, library.guidePreferences, library::filter, session::closeGroups, rail, { action ->
+        when (action) {
+            GuideTool.AllGroups -> session.openGroupSearch()
+            GuideTool.Favourites -> {
+                session.closeGroups()
+                setupFavourites()
+            }
+            else -> session.closeGroups()
+        }
+    }, Modifier.fillMaxHeight().width(296.dp).padding(end = 8.dp), counts)
+}
 
 private data class GuideGroup(
     val title: String, val icon: ImageVector, val active: Boolean = false,
@@ -51,7 +99,8 @@ private fun groupRows(state: LibraryState, order: FireTvGroups): List<GuideGroup
 
 @Composable internal fun FireTvGroupList(state: LibraryState, settings: FireTvRemoteSettings, preferences: SharedPreferences,
                                        filter: ((Filters) -> Filters) -> Unit, close: () -> Unit, rail: (() -> Unit)?,
-                                       toolsAction: (GuideTool) -> Unit, modifier: Modifier) {
+                                       toolsAction: (GuideTool) -> Unit, modifier: Modifier,
+                                       counts: FireTvGroupCounts? = null) {
     val filters = state.filters
     val hints = settings.showHints
     // Freeze ordering until the next open. The icon can change without moving the viewer's cursor.
@@ -144,7 +193,7 @@ private fun groupRows(state: LibraryState, order: FireTvGroups): List<GuideGroup
     }
     GuidePanelBody("Channel groups", options[index].title, modifier.width(382.dp), ::navigate) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Channel groups", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Foreground)
+            Text("Channel groups", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Foreground)
             val count = when {
                 index >= firstGroup -> "${index - firstGroup + 1} / $groupCount"
                 groupCount == 1 -> "1 group"
@@ -154,31 +203,41 @@ private fun groupRows(state: LibraryState, order: FireTvGroups): List<GuideGroup
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Menu, null, Modifier.size(16.dp), tint = Mint)
-            Text(" Search groups", color = Mint, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(" Search", color = Mint, fontSize = 12.sp, modifier = Modifier.weight(1f))
             if (hints) {
                 Icon(Icons.Outlined.FastRewind, "Rewind", Modifier.size(16.dp), tint = Mint)
                 Icon(Icons.Outlined.FastForward, "Fast forward", Modifier.size(16.dp), tint = Mint)
-                Text(" Page   ·   Hold for top / end", color = Muted, fontSize = 12.sp)
+                Text(" Page  ·  Hold for top / end", color = Muted, fontSize = 11.sp)
             }
         }
-        LazyColumn(Modifier.weight(1f), state = rows, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        LazyColumn(Modifier.weight(1f), state = rows, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             itemsIndexed(options) { row, option ->
                 val focused = row == index
                 val pinned = option.category in saved.pinned
                 val recent = !pinned && option.category in saved.recent
                 val tint = if (focused) Background else if (option.active) Mint else Foreground
-                Row(Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(10.dp))
+                Row(Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(7.dp))
                     .background(if (focused) Mint else if (option.active) Selection else Color.Transparent)
-                    .clickable { select(option) }.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    .clickable { select(option) }.padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     when {
                         pinned -> Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(18.dp), tint = if (focused) tint else Mint)
                         recent -> Icon(Icons.Outlined.History, "Recent", Modifier.size(18.dp), tint = tint)
-                        else -> Icon(option.icon, null, Modifier.size(18.dp), tint = tint)
+                        option.category == null -> Icon(option.icon, null, Modifier.size(18.dp), tint = tint)
+                        else -> Spacer(Modifier.width(18.dp))
                     }
                     Text(option.title, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                         color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (option.active) Icon(Icons.Outlined.Check, "Selected", Modifier.size(18.dp), tint = tint)
+                    if (option.active) Icon(Icons.Outlined.Check, "Selected", Modifier.size(16.dp), tint = tint)
+                    if (counts != null && option.tool != GuideTool.AllGroups) {
+                        val size = when {
+                            option.tool == GuideTool.Favourites -> counts.favourites
+                            option.category != null -> counts.categories[option.category] ?: 0
+                            option.collection.isNotEmpty() -> counts.collections[option.collection] ?: 0
+                            else -> counts.total
+                        }
+                        Text(size.toString(), fontSize = 12.sp, color = if (focused || option.active) tint else Muted)
+                    }
                 }
             }
         }

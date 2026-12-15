@@ -35,6 +35,7 @@ import java.io.File
 class FireTvGuideLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val preview = mutableStateOf(false)
+    private val narrow = mutableStateOf(false)
     private val session = FireTvGuideSession()
 
     private fun press(code: Int) = compose.runOnIdle {
@@ -82,8 +83,11 @@ class FireTvGuideLayoutTest {
             val input = LocalInputModeManager.current
             SideEffect { input.requestInputMode(InputMode.Keyboard) }
             TellyHoTheme {
-                Box(Modifier.fillMaxSize().padding(start = if (preview.value) 68.dp else 10.dp, end = 10.dp,
-                    top = if (preview.value) 165.dp else 10.dp, bottom = 10.dp)) {
+                Box(Modifier.fillMaxSize().padding(start = when {
+                    narrow.value -> 395.dp
+                    preview.value -> 68.dp
+                    else -> 10.dp
+                }, end = 10.dp, top = if (preview.value) 155.dp else 10.dp, bottom = 10.dp)) {
                     GuideScreen(library, preview.value, {}, { _, _ -> error("Unexpected tune") }, {}, {}, {},
                         playingId = channels.first().id, tvSession = session, returnToVideo = {}, setupFavourites = {})
                 }
@@ -100,6 +104,10 @@ class FireTvGuideLayoutTest {
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         val grid = compose.onNodeWithContentDescription("TV guide grid").fetchSemanticsNode()
         assertTrue(grid.size.height > 400)
+        val timeline = compose.onNodeWithContentDescription("Guide timeline").fetchSemanticsNode()
+        val range = timeline.config[androidx.compose.ui.semantics.SemanticsProperties.HorizontalScrollAxisRange]
+        val span = timeline.size.width * 48f * 60 / (range.maxValue() + timeline.size.width)
+        assertTrue("Guide spans $span minutes", span in 116f..135f)
         compose.onNodeWithText("Quick filters").assertIsDisplayed()
         capture("channels")
         press(KeyEvent.KEYCODE_MENU)
@@ -110,6 +118,15 @@ class FireTvGuideLayoutTest {
         compose.runOnIdle { preview.value = true }
         compose.onNodeWithText("Hold ←  Channels").assertIsDisplayed()
         compose.onNodeWithText("Quick filters").assertIsDisplayed()
+        val eighth = compose.onNodeWithContentDescription(channels[7].name).assertIsDisplayed().fetchSemanticsNode()
+        assertEquals(eighth.size.height.toFloat(), eighth.boundsInRoot.height, 1f)
+        capture("preview")
+        compose.runOnIdle { narrow.value = true }
+        compose.onNodeWithText("Quick filters").assertIsDisplayed()
+        compose.onNodeWithText("Favourites").assertIsDisplayed()
+        compose.onNodeWithText("Catch-up").assertIsDisplayed()
+        capture("narrow")
+        compose.runOnIdle { narrow.value = false }
         press(KeyEvent.KEYCODE_MENU)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         capture("compact-filters")

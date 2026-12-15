@@ -225,7 +225,6 @@ internal class FireTvPosterReturn {
 }
 @Composable fun LiveScreen(state: LibraryState, filter: ((Filters) -> Filters) -> Unit, play: (Channel, Programme?) -> Unit, favourite: (Channel) -> Unit, more: () -> Unit) {
     Column {
-        if (BuildConfig.IS_FIRE_TV) PageHeading("Live TV")
         LibraryFilters(state, filter, live = true)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.weight(1f)) {
             items(state.items, key = { it.id }) { item ->

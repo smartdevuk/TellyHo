@@ -66,7 +66,12 @@ internal class AppUpdates(
         try {
             available = checkPublished(manual)
             restored = true
-            message = if (available == null) "You're up to date." else ""
+            message = when {
+                available != null -> ""
+                manual && fireTvPreview -> "No newer Fire TV preview or stable release found."
+                fireTvPreview -> "No newer stable release found."
+                else -> "You're up to date."
+            }
             preferences.edit { putLong("nextCheck", now() + DAY) }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -80,6 +85,7 @@ internal class AppUpdates(
 
     fun offerIfNew() {
         val update = available ?: return
+        if (update.preview) return
         if (update.versionCode > preferences.getLong("lastOfferedVersion", 0L)) {
             rememberOffered(update)
             prompt = update
@@ -97,7 +103,7 @@ internal class AppUpdates(
         try {
             val verified = cached()
             available = verified
-            if (verified == null || update.versionCode != verified.versionCode) {
+            if (verified == null || update != verified) {
                 message = "The update file changed. Check for updates again."
                 return@withLock
             }
@@ -179,9 +185,14 @@ internal fun appUpdateController(context: Context): AppUpdates {
     val update = updates.available
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("App updates", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-        Text("Installed version ${BuildConfig.VERSION_NAME} · GitHub Releases", color = Muted, fontSize = 12.sp)
+        val edition = if (fireTvPreview) " · Fire TV preview" else ""
+        Text("Installed version ${BuildConfig.VERSION_NAME}$edition · GitHub Releases", color = Muted, fontSize = 12.sp)
+        if (fireTvPreview) Text("Automatic checks cover stable releases. Check manually to include Fire TV previews.", color = Muted, fontSize = 12.sp)
         if (!BuildConfig.IS_FIRE_TV) Text("Automatic downloads use unmetered connections. Checking manually can use mobile data.", color = Muted, fontSize = 12.sp)
-        if (update != null) Text("Version ${update.versionName} is available.", color = Mint, fontSize = 13.sp)
+        if (update != null) {
+            val label = if (update.preview) "Fire TV preview" else "Version"
+            Text("$label ${update.versionName} is available.", color = Mint, fontSize = 13.sp)
+        }
         if (updates.message.isNotBlank()) Text(updates.message, color = Muted, fontSize = 12.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { scope.launch { updates.check(manual = true) } },

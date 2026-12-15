@@ -71,7 +71,10 @@ class FireTvGuideGridTest {
                         val filters = update(current.filters)
                         library.value = if (deferFilter) current.copy(filters = filters)
                             else current.copy(filters = filters, displayedGuideFilters = filters.copy(limit = 0))
-                    }, { channel, _ -> played.add(channel) }, {}, {}, more,
+                    }, { channel, _ -> played.add(channel) }, {}, { at ->
+                        val state = library.value
+                        library.value = state.copy(guideStart = at, guideJump = state.guideJump + 1, guideAnchor = guideAnchor(at))
+                    }, more, viewportTime = {},
                         playingId = channels.first().id, tvSession = tvSession, returnToVideo = { fullScreenRestored = true },
                         setupFavourites = { setupOpened = true })
                 }
@@ -274,6 +277,10 @@ class FireTvGuideGridTest {
         showGuide()
         repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
         press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithText("Quick filters").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithContentDescription("Quick filters").assertIsFocused()
+        press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithText("Later Channel 1").assertIsFocused()
         press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
         compose.runOnIdle {
@@ -408,6 +415,62 @@ class FireTvGuideGridTest {
         compose.onNodeWithText("Favourites").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithContentDescription("Channel 1").assertIsFocused()
+    }
+
+    @Test fun backFromPastAndFutureGoesToNowOnTheSameChannelThenOpensGroupsWithoutTuning() {
+        showGuide()
+        val hour = 3_600_000L
+        val now = System.currentTimeMillis()
+        val selected = channels[4]
+        val past = Programme("test", selected.epg, "Earlier show", now - 2 * hour, now - hour)
+        val onAir = Programme("test", selected.epg, "Live now", now - hour, now + hour)
+        val future = Programme("test", selected.epg, "Later show", now + hour, now + 2 * hour)
+        compose.runOnIdle {
+            library.value = library.value.copy(guideAnchor = guideAnchor(now), guideStart = now,
+                guideJump = 1, programmes = mapOf("test:${selected.epg}" to listOf(past, onAir, future)))
+            tvSession.focusChannel(selected.id, now)
+        }
+        fun assertLive() {
+            compose.onNodeWithText("Live now").assertIsFocused().assertIsDisplayed()
+            val timeline = compose.onNodeWithContentDescription("Guide timeline")
+                .fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+            val width = timeline.maxValue() + compose.onNodeWithContentDescription("Guide timeline").fetchSemanticsNode().size.width
+            val start = library.value.guideAnchor + (timeline.value() / width * 48 * hour).toLong()
+            assertTrue("Live marker should appear near the start", now - start in 5 * 60_000..12 * 60_000)
+            assertTrue(!tvSession.groups && played.isEmpty())
+        }
+        assertLive()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("Later show").assertIsFocused().assertIsDisplayed()
+        press(KeyEvent.KEYCODE_BACK)
+        assertLive()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithText("Earlier show").assertIsFocused().assertIsDisplayed()
+        press(KeyEvent.KEYCODE_BACK)
+        assertLive()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertLive()
+    }
+
+    @Test fun backFromAFutureGapReanchorsEvenWhenTheScheduleHasNotArrived() {
+        showGuide()
+        val now = System.currentTimeMillis()
+        val future = now + 3 * 3_600_000L
+        compose.runOnIdle {
+            library.value = library.value.copy(guideAnchor = guideAnchor(future), guideStart = future,
+                guideJump = 1, programmes = emptyMap())
+            tvSession.focusChannel(channels[2].id, future)
+        }
+        compose.onNode(hasText("No programme information") and isFocused()).assertIsDisplayed()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNode(hasText("No programme information") and isFocused()).assertIsDisplayed()
+        assertEquals(channels[2].id, tvSession.position?.channelId)
+        assertTrue(requireNotNull(tvSession.timeline) in now..System.currentTimeMillis())
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
+        assertTrue(played.isEmpty())
     }
 
     @Test fun menuFromADeepProgrammeTogglesFiltersAndRestoresTheOriginalChannelAndTime() {

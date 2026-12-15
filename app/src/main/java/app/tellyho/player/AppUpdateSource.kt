@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -16,9 +17,18 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
-internal data class AppUpdate(val versionCode: Long, val versionName: String, val apk: File)
+private const val MAX_APK_BYTES = 128L * 1024 * 1024
+internal const val fireTvPreview = BuildConfig.IS_FIRE_TV && BuildConfig.FIRE_TV_PREVIEW
 
-private data class GitHubApk(val version: String, val id: Long, val size: Long, val digest: String)
+internal data class AppUpdate(val versionCode: Long, val versionName: String, val apk: File, val preview: Boolean = false)
+
+private data class GitHubApk(val version: String, val id: Long, val size: Long, val digest: String, val preview: Boolean) {
+    fun validate() {
+        if (id <= 0 || size !in 1..MAX_APK_BYTES || !digest.matches(Regex("sha256:[a-f0-9]{64}"))) {
+            throw IOException("GitHub returned invalid download details.")
+        }
+    }
+}
 
 @Suppress("DEPRECATION")
 internal class AppUpdateSource(
@@ -50,10 +60,12 @@ internal class AppUpdateSource(
         val knownVersion = preferences.getLong("versionCode", 0)
         val cached = if (knownVersion > installedVersion) readCached(knownVersion, installed) else null
         // A validator for a newer release is usable only while we still have its verified file.
-        val canRevalidate = !forceRefresh && (knownVersion == installedVersion || cached != null)
+        val includePreviews = forceRefresh && fireTvPreview
+        val canRevalidate = !forceRefresh && cached?.preview != true && (knownVersion == installedVersion || cached != null)
         val etag = if (canRevalidate) preferences.getString("etag", null) else null
         val modified = if (canRevalidate) preferences.getString("modified", null) else null
-        val response = request(URL("$releasesUrl/latest"), etag = etag, modified = modified)
+        val endpoint = if (includePreviews) releasePage(1) else URL("$releasesUrl/latest")
+        val response = request(endpoint, etag = etag, modified = modified)
         try {
             when (val status = response.responseCode) {
                 HttpURLConnection.HTTP_NOT_MODIFIED -> {
@@ -61,16 +73,24 @@ internal class AppUpdateSource(
                     cached
                 }
                 HttpURLConnection.HTTP_OK -> {
-                    val asset = latestApk(response, installed.versionName.orEmpty())
+                    val current = installed.versionName.orEmpty()
+                    val asset = if (includePreviews) latestFireTvApk(response, current) else latestApk(response, current)
+                    // Ignore incomplete historical assets. Never download or reuse an unverified winner.
+                    asset?.validate()
                     val available = when {
                         asset == null -> null
-                        cached?.versionName == asset.version && preferences.getLong("assetId", 0) == asset.id -> cached
+                        cached?.versionName == asset.version && cached.preview == asset.preview &&
+                            preferences.getLong("assetId", 0) == asset.id && preferences.getString("digest", null) == asset.digest -> cached
                         else -> download(asset, installed)
                     }
                     preferences.edit().putLong("versionCode", available?.versionCode ?: installedVersion)
                         .putLong("assetId", asset?.id ?: 0L)
-                        .putString("etag", response.getHeaderField("ETag"))
-                        .putString("modified", response.getHeaderField("Last-Modified")).apply()
+                        .putBoolean("preview", asset?.preview == true)
+                        .putString("versionName", asset?.version)
+                        .putString("digest", asset?.digest)
+                        // A release-list validator must never be sent to the stable-only endpoint.
+                        .putString("etag", if (includePreviews) null else response.getHeaderField("ETag"))
+                        .putString("modified", if (includePreviews) null else response.getHeaderField("Last-Modified")).apply()
                     removeOldFiles(available?.apk)
                     available
                 }
@@ -82,7 +102,7 @@ internal class AppUpdateSource(
         }
     }
 
-    private fun latestApk(response: HttpURLConnection, installedVersion: String): GitHubApk? {
+    private fun metadata(response: HttpURLConnection): String {
         if (response.contentLengthLong > maxMetadataBytes) throw IOException("The GitHub release details are too large.")
         val bytes = ByteArrayOutputStream()
         response.inputStream.use { input ->
@@ -94,8 +114,12 @@ internal class AppUpdateSource(
                 bytes.write(buffer, 0, count)
             }
         }
+        return bytes.toString("UTF-8")
+    }
+
+    private fun latestApk(response: HttpURLConnection, installedVersion: String): GitHubApk? {
         val release = try {
-            JSONObject(bytes.toString("UTF-8"))
+            JSONObject(metadata(response))
         } catch (_: JSONException) {
             throw IOException("GitHub did not send valid release details.")
         }
@@ -103,29 +127,77 @@ internal class AppUpdateSource(
             throw IOException("GitHub did not return a stable release.")
         }
         val version = release.optString("tag_name").removePrefix("v")
-        val latest = versionParts(version)
-        val current = versionParts(installedVersion)
-        val difference = latest.indices.firstOrNull { latest[it] != current[it] } ?: return null
-        if (latest[difference] < current[difference]) return null
+        if (compareVersions(version, installedVersion) <= 0) return null
+        return findApk(release, version, preview = false)
+            ?: throw IOException("The latest GitHub release has no download for this edition yet.")
+    }
 
-        val assets = release.optJSONArray("assets") ?: throw IOException("GitHub did not list any downloads.")
+    private fun releasePage(number: Int) = URL("$releasesUrl?per_page=10&page=$number")
+
+    private fun latestFireTvApk(first: HttpURLConnection, installedVersion: String): GitHubApk? {
+        // GitHub orders releases by date. A re-uploaded old preview must never win over a higher tag.
+        var winner: GitHubApk? = null
+        var missingAsset = false
+        for (page in 1..10) {
+            val response = if (page == 1) first else request(releasePage(page))
+            try {
+                when (val status = response.responseCode) {
+                    200 -> Unit
+                    403, 429 -> throw IOException("GitHub is limiting update checks. Try again later.")
+                    else -> throw IOException("GitHub returned HTTP $status.")
+                }
+                val releases = try {
+                    JSONArray(metadata(response))
+                } catch (_: JSONException) {
+                    throw IOException("GitHub did not send valid release details.")
+                }
+                for (index in 0 until releases.length()) {
+                    val release = releases.optJSONObject(index) ?: continue
+                    if (release.opt("draft") != false) continue
+                    val preview = release.opt("prerelease") as? Boolean ?: continue
+                    val tag = release.optString("tag_name")
+                    if (preview && (!tag.startsWith('v') || !tag.endsWith("-firetv"))) continue
+                    val version = (if (preview) tag.removeSuffix("-firetv") else tag).removePrefix("v")
+                    if (!version.matches(versionPattern) || compareVersions(version, installedVersion) <= 0) continue
+                    val best = winner
+                    if (best != null) {
+                        val comparison = compareVersions(version, best.version)
+                        if (comparison < 0 || comparison == 0 && (preview || !best.preview)) continue
+                    }
+                    val candidate = findApk(release, version, preview)
+                    if (candidate != null) winner = candidate else missingAsset = true
+                }
+                // Follow only the pagination signal. Construct each request from the configured repository.
+                if (response.getHeaderField("Link")?.contains("rel=\"next\"") != true) {
+                    if (winner == null && missingAsset) throw IOException("GitHub has no Fire TV download for the newer release yet.")
+                    return winner
+                }
+            } finally {
+                if (page > 1) response.disconnect()
+            }
+        }
+        throw IOException("There are too many GitHub releases to compare.")
+    }
+
+    private fun findApk(release: JSONObject, version: String, preview: Boolean): GitHubApk? {
+        val assets = release.optJSONArray("assets") ?: return null
         for (index in 0 until assets.length()) {
             val asset = assets.optJSONObject(index) ?: continue
             if (asset.optString("name") != apkName || asset.optString("state") != "uploaded") continue
-            val id = asset.optLong("id")
-            val size = asset.optLong("size")
-            val digest = asset.optString("digest")
-            if (id <= 0 || size !in 1..maxApkBytes || !digest.matches(Regex("sha256:[a-f0-9]{64}"))) {
-                throw IOException("GitHub returned invalid download details.")
-            }
-            return GitHubApk(version, id, size, digest)
+            return GitHubApk(version, asset.optLong("id"), asset.optLong("size"), asset.optString("digest"), preview)
         }
-        throw IOException("The latest GitHub release has no download for this edition yet.")
+        return null
     }
 
-    private fun versionParts(version: String): List<Int> {
-        if (!version.matches(Regex("[0-9]{1,9}([.][0-9]{1,9}){2}"))) throw IOException("Unexpected app version format.")
-        return version.split('.').map { it.toInt() }
+    private fun compareVersions(left: String, right: String): Int {
+        if (!left.matches(versionPattern) || !right.matches(versionPattern)) throw IOException("Unexpected app version format.")
+        val first = left.split('.')
+        val second = right.split('.')
+        for (index in first.indices) {
+            val comparison = first[index].toInt().compareTo(second[index].toInt())
+            if (comparison != 0) return comparison
+        }
+        return 0
     }
 
     private fun download(asset: GitHubApk, installed: PackageInfo): AppUpdate {
@@ -195,7 +267,7 @@ internal class AppUpdateSource(
                 }
             }
             if (total != asset.size) throw IOException("The update download was incomplete.")
-            if ("sha256:" + digest.digest().joinToString("") { "%02x".format(it) } != asset.digest) {
+            if (digest.gitHubDigest() != asset.digest) {
                 throw IOException("The download failed the GitHub checksum check.")
             }
             val release = inspect(temporary, installed)
@@ -205,7 +277,7 @@ internal class AppUpdateSource(
             val destination = fileFor(release.versionCode)
             if (!releases.isDirectory && !releases.mkdirs()) throw IOException("Could not create storage for the update.")
             if (!temporary.renameTo(destination)) throw IOException("Could not save the update.")
-            return release.copy(apk = destination)
+            return release.copy(apk = destination, preview = asset.preview)
         } finally {
             temporary.delete()
         }
@@ -215,9 +287,27 @@ internal class AppUpdateSource(
 
     private fun readCached(version: Long, installed: PackageInfo): AppUpdate? {
         val apk = fileFor(version)
-        if (!apk.isFile) return null
+        if (!apk.isFile || apk.length() !in 1..MAX_APK_BYTES) return null
         return try {
-            inspect(apk, installed).takeIf { it.versionCode == version }
+            val preview = preferences.getBoolean("preview", false)
+            if (preview && !fireTvPreview) return null
+            val name = preferences.getString("versionName", null)
+            val expected = preferences.getString("digest", null)
+            if (preview && (name == null || expected == null)) return null
+            if (expected != null) {
+                val hash = MessageDigest.getInstance("SHA-256")
+                apk.inputStream().use { input ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        hash.update(buffer, 0, count)
+                    }
+                }
+                if (hash.gitHubDigest() != expected) return null
+            }
+            inspect(apk, installed).takeIf { it.versionCode == version && (name == null || name == it.versionName) }
+                ?.copy(preview = preview)
         } catch (_: IOException) {
             null
         }
@@ -251,6 +341,8 @@ internal class AppUpdateSource(
         info.signingInfo?.apkContentsSigners.orEmpty().toSet()
     } else info.signatures.orEmpty().toSet()
 
+    private fun MessageDigest.gitHubDigest() = "sha256:" + digest().joinToString("") { "%02x".format(it) }
+
     private fun fileFor(version: Long) = File(releases, "release-$version.apk")
 
     private fun removeOldFiles(keep: File?) {
@@ -259,8 +351,8 @@ internal class AppUpdateSource(
 
     private companion object {
         val fileLock = Any()
+        val versionPattern = Regex("[0-9]{1,9}([.][0-9]{1,9}){2}")
         val assetHosts = setOf("release-assets.githubusercontent.com", "objects.githubusercontent.com")
         const val maxMetadataBytes = 512 * 1024
-        const val maxApkBytes = 128L * 1024 * 1024
     }
 }

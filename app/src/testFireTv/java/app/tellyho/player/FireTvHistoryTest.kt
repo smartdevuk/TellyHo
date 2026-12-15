@@ -81,6 +81,40 @@ class FireTvHistoryTest {
         assertEquals("ch3", store.tvHistory(listOf("ch3", "ch2"), store.recent(), "failed").first().id)
     }
 
+    @Test fun startupUsesTheLastSuccessfulTuneImmediatelyAndRespectsHomeAndMissingChannels() {
+        val repository = LibraryRepository(context, TestSecrets(), store)
+        val settings = FireTvRemoteSettings()
+        settings.save(repository.preferences)
+        assertNull(repository.tvStartupChannel())
+        store.recordLive("ch2")
+        assertEquals("ch2", repository.tvStartupChannel()?.id)
+        val live = FireTvHistory(scope, { 10 }, { recorded.add(it) }, onConfirmed = repository::rememberTvChannel)
+        live.playing("ch6")
+        live.playing(null)
+        live.reset()
+        assertTrue(recorded.isEmpty())
+        assertEquals("ch6", repository.tvStartupChannel()?.id)
+        settings.copy(openLastChannel = false).save(repository.preferences)
+        assertNull(repository.tvStartupChannel())
+        settings.save(repository.preferences)
+        store.writableDatabase.execSQL("UPDATE items SET available=0 WHERE id='ch6'")
+        assertNull(repository.tvStartupChannel())
+    }
+
+    @Test fun openingTheGuideFromAnotherChannelUsesAnAvailableGroupAndMatchingCounts() {
+        store.toggleFavourite(rows.first())
+        val state = LibraryState(filters = Filters(source = "tv", favourites = true, catchup = true), favourites = store.favourites())
+        val counts = store.tvGroupCounts(state)
+        assertEquals(4, counts.total)
+        assertEquals(1, counts.favourites)
+        assertEquals(mapOf("Local" to 2, "Sport" to 2), counts.categories)
+        assertEquals(state.filters, store.tvGuideDestination(state.filters, "ch1", state.favourites))
+        val destination = store.tvGuideDestination(state.filters, "ch6", state.favourites)
+        assertEquals(Filters(favourites = false, source = "tv", category = "Sport"), destination)
+        assertTrue(store.tvGuideRows(destination, state.favourites).any { it.id == "ch6" })
+        assertEquals(0, store.tvGroupCounts(state.copy(filters = Filters(source = "other"))).total)
+    }
+
     @Test fun anEmptyFavouriteListOpensAllChannelsAndProviderGroupsFollowPinAndHistoryOrder() {
         val lineup = store.tvLineup(Filters())
         assertEquals("All channels", lineup.selected)

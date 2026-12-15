@@ -34,7 +34,7 @@ class FireTvGuideSessionTest {
         window.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_UP, time, 10))
     }
 
-    @Test fun backRevealsTheRailAndRightRestoresTheProgrammeInTheOtherGuide() {
+    @Test fun backRevealsGroupsThenRailAndRightRestoresTheProgrammeInTheOtherGuide() {
         compose.runOnIdle {
             val channels = seedGuide(compose.activity)
             compose.activity.playback.play(channels.first())
@@ -45,6 +45,13 @@ class FireTvGuideSessionTest {
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithText("Programme 3").assertIsFocused()
         val player = compose.runOnIdle { requireNotNull(findPlayer(compose.activity.window.decorView)) }
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
+        compose.runOnIdle { assertSame(player, findPlayer(compose.activity.window.decorView)) }
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("Programme 3").assertIsFocused()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithContentDescription("TV guide").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_RIGHT)

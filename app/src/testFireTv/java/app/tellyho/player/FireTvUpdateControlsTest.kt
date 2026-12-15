@@ -95,6 +95,28 @@ class FireTvUpdateControlsTest {
         assertEquals("", updates.message)
     }
 
+    @Test fun manualPreviewIsLabelledAndCanBeInstalledWithoutAnAutomaticPrompt() = runBlocking {
+        val preview = release.copy(preview = true)
+        val updates = AppUpdates(preferences, { preview }, { preview })
+        updates.restore()
+        updates.offerIfNew()
+        assertNull(updates.prompt)
+        compose.setContent { TellyHoTheme { AppUpdateSettings(updates) { InstallUpdateResult.InstallerOpened } } }
+        compose.onNodeWithText("Fire TV preview 1.9.1 is available.").assertIsDisplayed()
+        compose.onNodeWithText("Install update").assertIsEnabled()
+        var installer: File? = null
+        updates.install(preview) { installer = it; InstallUpdateResult.InstallerOpened }
+        assertEquals(preview.apk, installer)
+    }
+
+    @Test fun noNewerVersionExplainsWhichReleaseChannelsWereChecked() = runBlocking {
+        val updates = AppUpdates(preferences, { null }, { null })
+        updates.check(manual = false)
+        assertEquals(if (fireTvPreview) "No newer stable release found." else "You're up to date.", updates.message)
+        updates.check(manual = true)
+        assertEquals(if (fireTvPreview) "No newer Fire TV preview or stable release found." else "You're up to date.", updates.message)
+    }
+
     @Test fun anUpdateReplacedAfterThePromptRequiresANewInstallChoice() = runBlocking {
         var staged = release
         val updates = AppUpdates(preferences, { staged }, { staged })

@@ -61,12 +61,12 @@ class FireTvHeldBackTest {
         }
     }
 
-    @Test fun tappingBackShowsMenusAndHoldingBackWithoutKeyRepeatsReturnsToVideo() {
+    @Test fun tappingBackShowsGroupsAndHoldingBackWithoutKeyRepeatsReturnsToVideo() {
         openPlayingGuide()
         val tap = SystemClock.uptimeMillis()
         back(KeyEvent.ACTION_DOWN, tap)
         back(KeyEvent.ACTION_UP, tap, 10)
-        compose.onNodeWithContentDescription("Main navigation").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Channel groups").assertIsDisplayed()
 
         val hold = SystemClock.uptimeMillis()
         back(KeyEvent.ACTION_DOWN, hold)
@@ -74,5 +74,10 @@ class FireTvHeldBackTest {
         compose.onNodeWithContentDescription("Main navigation").assertDoesNotExist()
         compose.onNodeWithContentDescription("TV guide grid").assertDoesNotExist()
         compose.runOnIdle { assertTrue(compose.activity.playback.state.value.fullscreen) }
+        val reopen = SystemClock.uptimeMillis()
+        back(KeyEvent.ACTION_DOWN, reopen)
+        back(KeyEvent.ACTION_UP, reopen, 10)
+        compose.onNodeWithContentDescription("TV guide grid").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Channel groups").assertDoesNotExist()
     }
 }
