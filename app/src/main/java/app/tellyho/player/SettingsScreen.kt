@@ -38,8 +38,9 @@ import kotlinx.coroutines.withContext
 
 @Composable internal fun SettingsScreen(state: LibraryState, repository: LibraryRepository, edit: (Source?) -> Unit, refresh: (Source) -> Unit,
                               delete: (Source) -> Unit, reorder: (List<String>) -> Unit, removeFavourite: (String) -> Unit,
-                              exportFavourites: () -> Unit, importFavourites: () -> Unit, appUpdates: AppUpdates? = null, viewModel: LibraryViewModel? = null) {
-    var tab by remember { mutableStateOf("Providers") }
+                              exportFavourites: () -> Unit, importFavourites: () -> Unit, appUpdates: AppUpdates? = null,
+                              viewModel: LibraryViewModel? = null, playbackTab: Boolean = false) {
+    var tab by remember { mutableStateOf(if (BuildConfig.IS_FIRE_TV && playbackTab) "Playback & app" else "Providers") }
     var removing by remember { mutableStateOf<Source?>(null) }
     var showAudioLicences by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -52,7 +53,8 @@ import kotlinx.coroutines.withContext
     Column {
         PageHeading("Settings")
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
-            items(listOf("Providers", "Favourites", "Playback & app", "Collections")) { item -> Choice(item, item == tab) { tab = item } }
+            val sections = listOf("Providers", "Favourites", "Playback & app", "Collections")
+            items(if (BuildConfig.IS_FIRE_TV) sections + "Remote control" else sections) { item -> Choice(item, item == tab) { tab = item } }
         }
         when (tab) {
             "Providers" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
@@ -87,6 +89,7 @@ import kotlinx.coroutines.withContext
                 if (state.sources.isEmpty()) item { QuietEmpty("A place for your channels.", "Connect your provider. No account needed.", actionLabel = "Add a provider", action = { edit(null) }) }
                 item { Text("Connections are encrypted on this device. Watch history stays here unless you enable Plex sync.", fontSize = 11.sp, color = Muted, lineHeight = 17.sp) }
             }
+            "Remote control" -> FireTvRemotePanel(repository.preferences)
             "Collections" -> if (viewModel != null) CollectionSettings(state.collections, viewModel)
             "Favourites" -> FavouriteSettings(state.favourites, state.sources, reorder, removeFavourite, exportFavourites, importFavourites)
             else -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(20.dp)) {

@@ -63,7 +63,7 @@ class FireTvNavigationRailTest {
         org.junit.Assert.assertTrue(library.state.value.filters.catchup)
     }
 
-    @Test fun holdingLeftStopsAtTheChannelAndANewPressEntersTheGuideMenu() {
+    @Test fun holdingLeftStopsAtTheChannelThenNewPressesEnterGroupsAndTheMainMenu() {
         compose.runOnIdle { seedGuide(compose.activity) }
         val channel = "Channel 5 FHD"
         compose.waitUntil(10000) { compose.onAllNodesWithContentDescription(channel).fetchSemanticsNodes().isNotEmpty() }
@@ -83,6 +83,8 @@ class FireTvNavigationRailTest {
         left(KeyEvent.ACTION_UP, duration + 100)
         compose.onNodeWithContentDescription(channel).assertIsFocused()
 
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_LEFT)
         compose.onNodeWithContentDescription("TV guide").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_UP)

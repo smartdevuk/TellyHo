@@ -62,6 +62,8 @@ class Playback(context: Context, private val repository: LibraryRepository) {
         .setHandleAudioBecomingNoisy(true).build()
     private var request = 0L
     private var recordOnPlayback: String? = null
+    internal val tvHistory = if (BuildConfig.IS_FIRE_TV) FireTvHistory(scope,
+        { FireTvRemoteSettings.load(repository.preferences).historyDelaySeconds }, repository::recordLive) else null
     private var lastSaved = 0L
     private var liveFallbackAllowed = false
     private var liveFallbackUsed = false
@@ -101,6 +103,14 @@ class Playback(context: Context, private val repository: LibraryRepository) {
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 mutable.update { it.copy(isPlaying = isPlaying) }
+                if (tvHistory != null) {
+                    val current = state.value.playing
+                    tvHistory.playing(current?.item?.id?.takeIf {
+                        isPlaying && current.item.type == "live" && current.programme == null &&
+                            current.offlineId == null && it == player.currentMediaItem?.mediaId
+                    })
+                    return
+                }
                 val channelId = recordOnPlayback ?: return
                 if (isPlaying && channelId == player.currentMediaItem?.mediaId) {
                     recordOnPlayback = null
@@ -247,8 +257,13 @@ class Playback(context: Context, private val repository: LibraryRepository) {
         startItem(item, programme, resume, original = item.takeIf { it.type == "live" && programme == null })
     }
 
+    internal fun recall(channel: Channel) {
+        if (!BuildConfig.IS_FIRE_TV || channel.type != "live" || !channel.available || !playbackAllowed) return
+        startItem(channel, null, true, original = channel, exactVersion = true)
+    }
+
     private fun startItem(requested: Channel, programme: Programme?, resume: Boolean, original: Channel?,
-                          alternative: Boolean = false, remember: Boolean = false) {
+                          alternative: Boolean = false, remember: Boolean = false, exactVersion: Boolean = false) {
         originalLive = original
         allowAnother = !alternative
         if (!alternative) triedLiveVersions.clear()
@@ -259,6 +274,7 @@ class Playback(context: Context, private val repository: LibraryRepository) {
         saveProgress()
         val serial = ++request
         recordOnPlayback = null
+        tvHistory?.reset()
         player.stop()
         player.clearMediaItems()
         restoreStreamingSubtitles()
@@ -276,7 +292,7 @@ class Playback(context: Context, private val repository: LibraryRepository) {
                 offline.awaitDownloadStopped()
                 if (serial != request) return@launch
                 val (url, offset, canFallback) = withContext(Dispatchers.IO) {
-                    if (original != null && !alternative) {
+                    if (original != null && !alternative && !exactVersion) {
                         val preferred = repository.preferences.getString("channelVersion:${original.id}", null)
                         if (!preferred.isNullOrBlank()) {
                             val candidate = repository.store.item(preferred)
@@ -292,7 +308,7 @@ class Playback(context: Context, private val repository: LibraryRepository) {
                 liveFallbackAllowed = canFallback
                 val media = MediaItem.Builder().setUri(url).setMediaId(item.id).build()
                 if (url.startsWith("plex-media://")) player.setMediaSource(plexMediaSource(repository, media)) else player.setMediaItem(media)
-                recordOnPlayback = item.id.takeIf { item.type == "live" }
+                recordOnPlayback = item.id.takeIf { !BuildConfig.IS_FIRE_TV && item.type == "live" }
                 mutable.update { it.copy(playing = Playing(item, programme, offset), loadingStage = LoadingStage.Connecting) }
                 if (programme == null && item.type != "live" && resume && item.position > 0 && (item.progressDuration == 0L || item.position < item.progressDuration * 0.95)) player.seekTo(item.position)
                 player.prepare(); player.playWhenReady = playOnOpen
@@ -317,6 +333,7 @@ class Playback(context: Context, private val repository: LibraryRepository) {
         saveProgress()
         val serial = ++request
         recordOnPlayback = null
+        tvHistory?.reset()
         player.stop()
         player.clearMediaItems()
         startOfflineSubtitlesOff()
@@ -458,6 +475,7 @@ class Playback(context: Context, private val repository: LibraryRepository) {
         saveProgress()
         ++request
         recordOnPlayback = null
+        tvHistory?.reset()
         liveFallbackAllowed = false
         player.pause()
         player.stop()

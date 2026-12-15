@@ -10,7 +10,6 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -99,7 +98,12 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 25.sp)
                 SmallIcon(Icons.Outlined.Close, "Close sheet") { close() }
             }
-            content()
+            if (BuildConfig.IS_FIRE_TV) {
+                val firstAction = remember { FocusRequester() }
+                Column(Modifier.fillMaxWidth().focusRequester(firstAction), verticalArrangement = Arrangement.spacedBy(8.dp),
+                    content = content)
+                LaunchedEffect(Unit) { firstAction.requestFocus() }
+            } else content()
         }
     }
     if (BuildConfig.IS_FIRE_TV) {
@@ -145,6 +149,14 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
     }
 }
 
+@Composable private fun GuideSurface(modifier: Modifier, television: Boolean, menuKey: Modifier,
+                                    panel: @Composable BoxScope.() -> Unit, grid: @Composable ColumnScope.() -> Unit) {
+    if (television) Box(modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().then(menuKey), content = grid)
+        panel()
+    } else Column(modifier.fillMaxSize(), content = grid)
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable fun GuideScreen(state: LibraryState, fullscreen: Boolean, filter: ((Filters) -> Filters) -> Unit,
                            play: (Channel, Programme?) -> Unit, favourite: (Channel) -> Unit,
@@ -154,16 +166,23 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                            download: (Channel, Programme) -> Unit = { _, _ -> }, downloadedIds: Set<String> = emptySet(), openOffline: () -> Unit = {},
                            prefetchGuide: (List<Channel>, Long, Long) -> Unit = { _, _, _ -> },
                            refresh: (Source) -> Unit = {}, follow: (String) -> Unit = {},
-                           fromStart: (Channel, Programme) -> Unit = { channel, programme -> play(channel, programme) }) {
+                           fromStart: (Channel, Programme) -> Unit = { channel, programme -> play(channel, programme) },
+                           tvSession: FireTvGuideSession? = null, returnToVideo: (() -> Unit)? = null,
+                           playingProgramme: Programme? = null, openMainMenu: (() -> Unit)? = null) {
     val window = LocalWindowInfo.current.containerSize
     val windowWidth = with(LocalDensity.current) { window.width.toDp() }
     val windowHeight = with(LocalDensity.current) { window.height.toDp() }
     val landscape = windowWidth > windowHeight
     val compact = landscape && windowHeight < 600.dp
     val context = LocalContext.current
+    val session = if (BuildConfig.IS_FIRE_TV) tvSession ?: remember { FireTvGuideSession() } else null
+    val settings = if (session == null) null else remember(context) {
+        FireTvRemoteSettings.load(context.getSharedPreferences("playback", android.content.Context.MODE_PRIVATE))
+    }
     val preferences = remember(context) { context.getSharedPreferences("guide", android.content.Context.MODE_PRIVATE) }
     var size by remember(preferences) { mutableStateOf(GuideSize.entries.firstOrNull { it.name == preferences.getString("size", null) } ?: GuideSize.Standard) }
     val quickRows = compact || size == GuideSize.Compact
+    val changingGroup = session != null && state.displayedGuideFilters != null && state.filters.copy(limit = 0) != state.displayedGuideFilters
     val anchor = state.guideAnchor
     val density = LocalDensity.current.density
     val timelineMinutes = if (BuildConfig.IS_FIRE_TV) 48 * 60 else 120 * 60
@@ -191,8 +210,10 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         }
     }
     var programmeMenu by remember { mutableStateOf<Pair<Channel, Programme>?>(null) }
+    var emptySlot by remember { mutableStateOf<Channel?>(null) }
+    var groupPanel by remember { mutableStateOf(false) }
     val now by produceState(System.currentTimeMillis()) { while (true) { value = System.currentTimeMillis(); kotlinx.coroutines.delay(15_000) } }
-    val searched = !BuildConfig.IS_FIRE_TV && state.filters.search.isNotBlank()
+    val searched = state.filters.search.isNotBlank()
     val searchTerm = @Composable { modifier: Modifier ->
         Row(modifier.background(Selection, RoundedCornerShape(10.dp)), verticalAlignment = Alignment.CenterVertically) {
             Text(state.filters.search, modifier = Modifier.weight(1f).clickable { menu = GuideMenu.Search }.padding(horizontal = 12.dp),
@@ -201,8 +222,73 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         }
     }
     val chooseGroups = { menu = GuideMenu.Groups }
-    Column(modifier.fillMaxSize()) {
-        if (compact && !BuildConfig.IS_FIRE_TV) {
+    fun watch(channel: Channel, programme: Programme?) {
+        if (session != null && returnToVideo != null && channel.id == playingId && playingProgramme?.start == programme?.start) returnToVideo()
+        else play(channel, programme)
+    }
+    fun choose(channel: Channel, programme: Programme?, timeline: Boolean, held: Boolean) {
+        when {
+            !timeline -> if (held) favourite(channel) else watch(channel, null)
+            programme == null -> emptySlot = channel
+            held || programme.start > now -> programmeMenu = channel to programme
+            programme.current(now) -> watch(channel, null)
+            Catchup.available(channel, programme, now) -> watch(channel, programme)
+            else -> programmeMenu = channel to programme
+        }
+    }
+    fun jump(time: Long) {
+        val at = time.coerceAtLeast(now - 30L * 86_400_000)
+        if (session != null) {
+            session.timeline = at
+            session.position = session.position?.let { GuidePosition(it.channelId, at) }
+            session.focusGrid()
+        }
+        guideTime(at)
+    }
+    val menuKey = if (session == null) Modifier else Modifier.onPreviewKeyEvent {
+        val key = it.nativeKeyEvent
+        if (key.keyCode != android.view.KeyEvent.KEYCODE_MENU) false else {
+            if (key.action == android.view.KeyEvent.ACTION_UP && !key.isCanceled) {
+                if (settings?.preset == FireTvPreset.Classic && returnToVideo != null) returnToVideo()
+                else session.openTools()
+            }
+            true
+        }
+    }
+    val toolbar = remember { FocusRequester() }
+    GuideSurface(modifier, session != null, menuKey, panel = {
+        if (session != null && (session.tools || groupPanel)) {
+            fun dismiss() {
+                groupPanel = false
+                session.tools = false
+            }
+            FireTvGuidePanel(state, groupPanel, returnToVideo != null, filter, close = {
+                dismiss()
+                session.focusGrid()
+            }, rail = openMainMenu?.let { open -> { dismiss(); session.focusRail(); open() } },
+                toolsAction = { action ->
+                    val start = anchor + (scroll.value * 60_000.0 / pixelsPerMinute).roundToLong()
+                    val end = start + (scroll.viewportSize * 60_000.0 / pixelsPerMinute).roundToLong()
+                    val cursor = session.timeline ?: now.takeIf { it in start until end } ?: start
+                    dismiss()
+                    when (action) {
+                        GuideTool.Video -> returnToVideo?.invoke()
+                        GuideTool.Groups -> groupPanel = true
+                        GuideTool.AllGroups -> menu = GuideMenu.Groups
+                        GuideTool.Now -> jump(System.currentTimeMillis())
+                        GuideTool.Previous, GuideTool.Next -> jump(Instant.ofEpochMilli(cursor).atZone(ZoneId.systemDefault())
+                            .plusDays(if (action == GuideTool.Previous) -1L else 1L).toInstant().toEpochMilli())
+                        GuideTool.Date -> menu = GuideMenu.Date
+                        GuideTool.Search -> menu = GuideMenu.Search
+                        GuideTool.Appearance -> menu = GuideMenu.Appearance
+                    }
+                })
+        }
+    }) {
+        if (session != null) {
+            FireTvGuideBar(state, settings?.showHints == true, scroll, anchor, pixelsPerMinute, filter, session, toolbar,
+                openGroups = { groupPanel = true }, clear = { filter { it.copy(search = "") } })
+        } else if (compact) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val showArrows = maxWidth >= (692 * LocalDensity.current.fontScale).dp
                 val showDate = maxWidth >= 455.dp
@@ -218,26 +304,8 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     SmallIcon(Icons.Outlined.Tune, "Guide options") { menu = GuideMenu.Appearance }
                 }
             }
-        } else if (compact) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                item { Choice("Favourites", state.filters.favourites) { filter { it.copy(favourites = !it.favourites) } } }
-                item { Choice("All channels", !state.filters.favourites && state.filters.category.isBlank() && state.filters.collection.isBlank()) { filter { it.copy(favourites = false, category = "", collection = "") } } }
-                item { GuideDayPicker(scroll, anchor, pixelsPerMinute, now - 30 * 86_400_000L, { menu = GuideMenu.Date }, guideTime) }
-                item { SmallIcon(Icons.Outlined.Search, "Search guide", tint = if (state.filters.search.isNotBlank()) Mint else Muted) { menu = GuideMenu.Search } }
-                if (searched) item { searchTerm(Modifier.width(155.dp)) }
-                item { Choice("Now", true) { guideTime(now / 3_600_000 * 3_600_000) } }
-                item { SmallIcon(Icons.Outlined.Tune, "Guide options") { menu = GuideMenu.Appearance } }
-                item { Picker("All groups", state.filters.category.takeUnless { state.filters.favourites }.orEmpty(), state.categories) { category -> filter { it.copy(category = category, favourites = false, collection = "") } } }
-                item { Choice("◷ Catch-up", state.filters.catchup) { filter { it.copy(catchup = !it.catchup) } } }
-                itemsIndexed(state.collections) { _, group -> Choice(group.name, !state.filters.favourites && state.filters.collection == group.id) {
-                    filter { it.copy(favourites = false, category = "", collection = group.id) }
-                } }
-            }
         } else {
-            if (showFilters) {
-                if (BuildConfig.IS_FIRE_TV) LibraryFilters(state, filter, live = true)
-                else GuideFilters(state, filter, chooseGroups, Modifier.fillMaxWidth())
-            }
+            if (showFilters) GuideFilters(state, filter, chooseGroups, Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 GuideDayPicker(scroll, anchor, pixelsPerMinute, now - 30 * 86_400_000L, { menu = GuideMenu.Date }, guideTime,
                     showArrows = windowWidth >= 370.dp && LocalDensity.current.fontScale <= 1.3f || windowWidth >= 600.dp)
@@ -248,8 +316,12 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                 else SmallIcon(Icons.Outlined.Tune, "Guide options") { menu = GuideMenu.Appearance }
             }
         }
-        if (searched) searchTerm(Modifier.fillMaxWidth())
-        if (state.items.isEmpty()) {
+        if (session == null && searched) searchTerm(Modifier.fillMaxWidth())
+        if (changingGroup) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Opening channels…", color = Muted)
+            }
+        } else if (state.items.isEmpty()) {
             val noFavourites = state.filters.favourites && state.favourites.isEmpty()
             QuietEmpty(if (noFavourites) "Keep your channels close." else "No matching channels.",
                 if (noFavourites) "Hold a channel icon to add it to your favourites." else "Try another group or clear the filters.",
@@ -275,9 +347,8 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
             val locale = Locale.getDefault(Locale.Category.FORMAT)
             val timeFormat = remember(zone, locale) { DateTimeFormatter.ofPattern("HH:mm", locale).withZone(zone) }
             val scope = rememberCoroutineScope()
-            val remote = if (BuildConfig.IS_FIRE_TV) remember(fullscreen) {
-                val entry = state.items.find { it.id == playingId } ?: state.items.first()
-                FireTvGuideNavigation(scope, if (fullscreen) GuidePosition(entry.id, null) else null)
+            val remote = if (session != null && settings != null) remember(fullscreen, session) {
+                FireTvGuideNavigation(scope, session, settings.scrollSpeed)
             } else null
             fun schedule(channel: Channel): List<Programme> =
                 state.guideListings(channel).filter {
@@ -288,7 +359,26 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                 val end = start + (scroll.viewportSize * 60_000.0 / pixelsPerMinute).roundToLong()
                 return if (now in start until end) now else start
             }
-            LaunchedEffect(remote, state.items) { remote?.channelsChanged(state.items) }
+            LaunchedEffect(remote, session?.request, state.guideJump, rows) {
+                if (session?.tools != true && !groupPanel) remote?.restore(state.items, playingId, anchor, timelineEnd)
+            }
+            if (remote != null && session != null) {
+                var pageError by remember(remote) { mutableIntStateOf(state.guidePageError) }
+                LaunchedEffect(remote, state.items, state.guideEnd, state.guidePageError) {
+                    if (!session.tools && !groupPanel) remote.channelsChanged(state.items, state.guideEnd, pageError != state.guidePageError)
+                    pageError = state.guidePageError
+                }
+                LaunchedEffect(remote, state.items, state.programmes, state.guideBuffer, now) {
+                    snapshotFlow { remote.position }.collect { position ->
+                        val index = state.items.indexOfFirst { it.id == position?.channelId }
+                        val channel = state.items.getOrNull(index) ?: return@collect
+                        session.row = index
+                        val programme = if (position?.time != null) remote.resolve(schedule(channel), position)
+                            else schedule(channel).firstOrNull { it.current(now) }
+                        session.highlighted = channel to programme
+                    }
+                }
+            }
             LaunchedEffect(remote, rows, state.items, rowHeight, density) {
                 if (remote == null) return@LaunchedEffect
                 snapshotFlow { remote.pending?.channelId }.collectLatest { channelId ->
@@ -370,16 +460,21 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     val start = anchor + if (fireTv) band.offset * bandDuration else (band.offset * 60_000.0 / pixelsPerMinute).roundToLong()
                     val end = start + bandDuration + (band.viewport * 60_000.0 / pixelsPerMinute).roundToLong()
                     val target = channels.take(24)
-                    if (!fireTv) fetching = target.mapTo(mutableSetOf()) { it.id }
+                    fetching = target.filter { !fireTv || it.epg.isNotBlank() && state.sources.any { source ->
+                        source.id == it.sourceId && source.type == "xtream"
+                    } }.mapTo(mutableSetOf()) { it.id }
                     try {
                         extendVisibleGuide(target, start, end)
                     } finally {
-                        if (!fireTv) fetching = emptySet()
+                        fetching = emptySet()
                     }
                 }
             }
             val gridKeys = if (remote == null) Modifier else Modifier.onPreviewKeyEvent {
-                remote.key(it, state.items, entryTime(), state.items.size >= state.filters.limit, ::schedule, more)
+                val layout = rows.layoutInfo
+                val pageSize = ((layout.viewportEndOffset - layout.viewportStartOffset) / (rowHeight.value * density)).toInt().coerceAtLeast(1)
+                remote.key(it, state.items, entryTime(), timelineEnd, !state.guideEnd && state.items.size >= state.filters.limit,
+                    pageSize, ::schedule, more, { groupPanel = true }, { toolbar.requestFocus() }, ::choose)
             }
             val nowOffset = ((now - anchor) / 60_000f * minuteWidth)
             Column(Modifier.weight(1f).then(gridKeys).semantics { contentDescription = "TV guide grid" }.border(1.dp, Line, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))) {
@@ -431,16 +526,17 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                             }
                         }
                         LaunchedEffect(requestedSlot, slotProgramme) {
-                            if (requestedSlot == null || slotProgramme == null || scroll.viewportSize <= 0) return@LaunchedEffect
-                            val left = ((slotProgramme.start - anchor) / 60_000.0 * pixelsPerMinute).roundToInt()
-                            val right = ((slotProgramme.end - anchor) / 60_000.0 * pixelsPerMinute).roundToInt()
+                            val at = requestedSlot?.time ?: return@LaunchedEffect
+                            if (scroll.viewportSize <= 0) return@LaunchedEffect
+                            val left = (((slotProgramme?.start ?: at) - anchor) / 60_000.0 * pixelsPerMinute).roundToInt()
+                            val right = (((slotProgramme?.end ?: (at + 1_800_000)) - anchor) / 60_000.0 * pixelsPerMinute).roundToInt()
                             if (right <= scroll.value) scroll.scrollTo(left.coerceAtLeast(0))
                             else if (left >= scroll.value + scroll.viewportSize) scroll.scrollTo(minOf(left, right - scroll.viewportSize).coerceAtLeast(0))
                         }
                         Row(Modifier.fillMaxWidth().height(rowHeight).background(if (channel.id == playingId) Selection else Panel).border(.5.dp, Line)) {
                             Row(Modifier.width(channelWidth).fillMaxHeight().semantics { contentDescription = channel.name; stateDescription = if (channel.favourite) "Favourite" else "Not a favourite" }
                                 .then(remote?.cell(channel.id, false, null, null, rowDestination?.takeIf { it.time == null }) ?: Modifier).fireTvFocus()
-                                .combinedClickable(onClick = { play(channel, null) }, onLongClick = { favourite(channel) }, onLongClickLabel = if (channel.favourite) "Remove favourite" else "Add favourite", hapticFeedbackEnabled = true)
+                                .combinedClickable(onClick = { watch(channel, null) }, onLongClick = { favourite(channel) }, onLongClickLabel = if (channel.favourite) "Remove favourite" else "Add favourite", hapticFeedbackEnabled = true)
                                 .padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box {
                                     Artwork(channel.logo, channel.name, Modifier.size(if (channelWidth < 70.dp) 42.dp else 34.dp)
@@ -468,7 +564,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                                         val shape = RoundedCornerShape(7.dp)
                                         // This node keeps native focus when a selected gap fills or its show is replaced.
                                         Box(Modifier.offset {
-                                            val x = if (programme != null) left.dp.roundToPx() else scroll.value.coerceIn(
+                                            val x = if (programme != null) left.dp.roundToPx() else ((at - anchor) / 60_000.0 * pixelsPerMinute).roundToInt().coerceIn(
                                                 left.dp.roundToPx(), (right - width).dp.roundToPx().coerceAtLeast(left.dp.roundToPx()))
                                             IntOffset(x, 0)
                                         }.width(width.dp).padding(2.dp).fillMaxHeight().clip(shape)
@@ -486,13 +582,15 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                                             .then(remote?.cell(channel.id, true, programme, selected, requestedSlot?.takeIf { selected != null }) ?: Modifier)
                                             .fireTvFocus()
                                             .combinedClickable(onClick = {
-                                                if (programme != null && programme.start > now) programmeMenu = channel to programme
+                                                if (remote != null) choose(channel, programme, true, false)
+                                                else if (programme != null && programme.start > now) programmeMenu = channel to programme
                                                 else play(channel, programme?.takeIf { it.end <= now && Catchup.available(channel, it, now) })
                                             }, onLongClick = programme?.let {
                                                 { programmeMenu = channel to it }
                                             }, onLongClickLabel = "Programme options"), contentAlignment = Alignment.CenterStart) {
                                             // Translate only the label during a fling. Cell boundaries, time and focus remain anchored.
-                                            if (programme == null) Text("No programme information", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 7.dp))
+                                            if (programme == null) Text(if (channel.id in fetching) "Loading listings…" else "No programme information",
+                                                color = Muted, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 7.dp))
                                             else Column(Modifier.offset {
                                                 IntOffset((scroll.value - left.dp.roundToPx()).coerceAtLeast(0), 0)
                                             }.widthIn(max = labelWidth).padding(horizontal = 7.dp, vertical = 3.dp),
@@ -534,9 +632,23 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                             }
                         }
                     }
-                    if (state.items.size >= state.filters.limit) item { TextButton(onClick = more, modifier = Modifier.fillMaxWidth()) { Text("Load more channels") } }
+                    if (remote == null && state.items.size >= state.filters.limit) item { TextButton(onClick = more, modifier = Modifier.fillMaxWidth()) { Text("Load more channels") } }
                 }
             }
+        }
+    }
+    if (session != null) {
+        var dialogOpen by remember { mutableStateOf(false) }
+        val visible = menu != null || programmeMenu != null || emptySlot != null
+        LaunchedEffect(visible) {
+            if (dialogOpen && !visible) session.focusGrid()
+            dialogOpen = visible
+        }
+    }
+    emptySlot?.let { channel ->
+        GuideSheet(channel.name, { emptySlot = null }) {
+            Text("No programme information for this time.", color = Muted, fontSize = 14.sp)
+            GuideAction(Icons.Outlined.LiveTv, "Watch live", true) { emptySlot = null; watch(channel, null) }
         }
     }
     if (menu == GuideMenu.Groups) GuideGroupPicker(state, filter) { menu = null }
@@ -581,7 +693,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
             val format = remember(zone) { DateTimeFormatter.ofPattern("EEE d MMM · HH:mm").withZone(zone) }
             for ((label, at) in guideShortcuts(now, zone)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clip(RoundedCornerShape(13.dp)).background(Tile)
-                    .fireTvFocus().clickable { menu = null; guideTime(at) }.padding(horizontal = 15.dp, vertical = 10.dp),
+                    .fireTvFocus().clickable { menu = null; jump(if (session != null && label == "Now") now else at) }.padding(horizontal = 15.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(label, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text(format.format(Instant.ofEpochMilli(at)), fontSize = 12.sp, color = Mint)
@@ -594,11 +706,14 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         val visibleTime = anchor + (scroll.value * 60_000.0 / pixelsPerMinute).roundToLong()
         val localDay = Instant.ofEpochMilli(visibleTime).atZone(ZoneId.systemDefault()).toLocalDate()
         val picker = rememberDatePickerState(initialSelectedDateMillis = localDay.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
-            initialDisplayMode = if (compact) DisplayMode.Input else DisplayMode.Picker)
+            initialDisplayMode = if (compact && session == null) DisplayMode.Input else DisplayMode.Picker)
         DatePickerDialog(onDismissRequest = { menu = null }, confirmButton = { TextButton(onClick = {
             picker.selectedDateMillis?.let { selected ->
                 val selectedDay = Instant.ofEpochMilli(selected).atZone(ZoneOffset.UTC).toLocalDate()
-                guideTime(selectedDay.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
+                val zone = ZoneId.systemDefault()
+                val time = session?.let { Instant.ofEpochMilli(it.timeline ?: now).atZone(zone).toLocalTime() }
+                jump(if (time != null) selectedDay.atTime(time).atZone(zone).toInstant().toEpochMilli()
+                    else selectedDay.atStartOfDay(zone).toInstant().toEpochMilli())
             }
             menu = null
         }) { Text("Open day") } }, dismissButton = { TextButton(onClick = { menu = null }) { Text("Cancel") } }) { DatePicker(picker, showModeToggle = !compact) }
@@ -622,6 +737,9 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     remind(channel, programme)
                 }
             } else {
+                if (session != null && !catchup && programme.end <= now) {
+                    Text("Catch-up isn’t available for this programme.", color = Muted, fontSize = 13.sp)
+                }
                 if (catchup) GuideAction(Icons.Outlined.Replay, "Watch from start", true) {
                     programmeMenu = null
                     fromStart(channel, programme)

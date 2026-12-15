@@ -1,5 +1,6 @@
 package app.tellyho.player
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -97,9 +98,10 @@ import kotlinx.coroutines.delay
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-@Composable fun PlayerOverlay(playback: Playback, state: PlaybackState, modifier: Modifier, recentChannels: List<Channel> = emptyList(),
-                              recentProgrammes: Map<String, List<Programme>> = emptyMap(), openGuide: () -> Unit) {
-    var controls by remember { mutableStateOf(true) }
+@Composable internal fun PlayerOverlay(playback: Playback, state: PlaybackState, modifier: Modifier, recentChannels: List<Channel> = emptyList(),
+                              recentProgrammes: Map<String, List<Programme>> = emptyMap(),
+                              remote: FireTvPlayerData = FireTvPlayerData(), openGuide: () -> Unit) {
+    var controls by remember { mutableStateOf(!BuildConfig.IS_FIRE_TV || !state.fullscreen || state.guide) }
     var guideOnNextTap by remember { mutableStateOf(false) }
     var trackType by remember { mutableIntStateOf(0) }
     var chooseVersion by remember(state.playing?.item?.id, state.error) { mutableStateOf(false) }
@@ -118,6 +120,10 @@ import kotlinx.coroutines.delay
         }
     }
     val remoteVideo = BuildConfig.IS_FIRE_TV && state.fullscreen && !state.guide
+    val liveVideo = remoteVideo && playing.item.type == "live" && playing.programme == null && playing.offlineId == null
+    val playerRemote = remember(liveVideo, playing.item.id) { FireTvPlayerRemote(playing.item.id) }
+    val anchors = remember { mutableMapOf<String, String>() }
+    val panelOpen = playerRemote.panel != FireTvPlayerPanel.Video
     val showRecentButton = remoteVideo && state.error.isBlank() && (playing.item.type == "live" || recentChannels.isNotEmpty())
     val videoFocus = remember { FocusRequester() }
     val transportFocus = remember { FocusRequester() }
@@ -130,22 +136,55 @@ import kotlinx.coroutines.delay
     var remoteInteraction by remember { mutableIntStateOf(0) }
     val haptics = LocalHapticFeedback.current
     val latestGuide by rememberUpdatedState(openGuide)
+    fun hidePanel() {
+        playerRemote.cancel()
+        playerRemote.panel = FireTvPlayerPanel.Video
+        controls = false
+        guideOnNextTap = false
+        videoFocus.requestFocus()
+    }
+    fun showGuide() {
+        hidePanel()
+        latestGuide()
+    }
+    fun changeChannel(channel: Channel) {
+        hidePanel()
+        if (channel.id != playing.item.id) playback.play(channel)
+        else if (state.error.isNotBlank()) playback.retry()
+    }
+    val dialog = trackType != 0 || chooseVersion || showErrorDetails || showSlowDetails
+    BackHandler(enabled = remoteVideo && !panelOpen && !recentOpen && !dialog &&
+        (controls && state.error.isBlank() || playerRemote.preview != null)) { hidePanel() }
+    LaunchedEffect(playerRemote, playerRemote.notice) {
+        if (playerRemote.notice.isNotEmpty()) {
+            delay(2200)
+            playerRemote.notice = ""
+        }
+    }
+    LaunchedEffect(playerRemote.panel, remoteInteraction, dialog) {
+        if (playerRemote.panel == FireTvPlayerPanel.Recent && !dialog) {
+            delay(7000)
+            hidePanel()
+        }
+    }
     DisposableEffect(playback, playing.item.id, playing.programme?.start, state.fullscreen, state.guide) { onDispose { playback.endDoubleSpeed() } }
     LaunchedEffect(controls, state.isPlaying, seeking, guideOnNextTap, remoteInteraction, remoteVideo, trackType, recentOpen) {
         if (controls && state.isPlaying && !seeking && trackType == 0 && !recentOpen) {
             delay(if (remoteVideo) 5000 else 2500)
-            if (remoteVideo && playerHasFocus) videoFocus.requestFocus()
+            if (remoteVideo && playerHasFocus && !panelOpen) videoFocus.requestFocus()
             controls = false
             guideOnNextTap = false
         }
     }
-    LaunchedEffect(playing.item.id, playing.programme?.start, state.error) { controls = !remoteVideo || state.error.isNotBlank(); guideOnNextTap = false }
-    LaunchedEffect(remoteVideo) {
-        if (remoteVideo) videoFocus.requestFocus()
+    LaunchedEffect(playing.item.id, playing.programme?.start, state.error, remoteVideo) { controls = !remoteVideo || state.error.isNotBlank(); guideOnNextTap = false }
+    LaunchedEffect(remoteVideo, playing.item.id, playing.programme?.start, state.error, panelOpen, recentOpen) {
+        if (remoteVideo && !panelOpen && !recentOpen) {
+            if (state.error.isBlank()) videoFocus.requestFocus() else transportFocus.requestFocus()
+        }
         chooseControl = false
     }
     LaunchedEffect(remoteVideo, chooseControl, controls) {
-        if (remoteVideo && chooseControl && controls) {
+        if (remoteVideo && chooseControl && controls && !panelOpen && !recentOpen) {
             transportFocus.requestFocus()
             chooseControl = false
         }
@@ -167,7 +206,51 @@ import kotlinx.coroutines.delay
         .onPreviewKeyEvent { key ->
             val event = key.nativeKeyEvent
             if (event.action == KeyEvent.ACTION_DOWN) remoteInteraction++
-            if (!videoFocused) return@onPreviewKeyEvent false
+            if (event.keyCode == KeyEvent.KEYCODE_MENU && playing.item.type == "live" &&
+                playing.programme != null && playing.offlineId == null && !dialog && !recentOpen) {
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) showGuide()
+                return@onPreviewKeyEvent true
+            }
+            if (liveVideo && !dialog && !recentOpen) {
+                val used = playerRemote.key(event, videoFocused && state.error.isBlank(), remote, action = { action ->
+                    when (action) {
+                        FireTvAction.ChannelUp, FireTvAction.ChannelDown -> Unit
+                        FireTvAction.Previous -> {
+                            val previous = remote.previous
+                            if (previous != null && previous.id != playing.item.id) playback.recall(previous)
+                            else playerRemote.notice = "No previous channel yet"
+                        }
+                        FireTvAction.Browser -> {
+                            controls = false
+                            playerRemote.panel = FireTvPlayerPanel.Browser
+                        }
+                        FireTvAction.Recent -> {
+                            if (remote.preferences.preset == FireTvPreset.Classic) {
+                                controls = true
+                                recentOpen = true
+                            } else {
+                                controls = false
+                                playerRemote.panel = FireTvPlayerPanel.Recent
+                            }
+                        }
+                        FireTvAction.Guide -> showGuide()
+                        FireTvAction.Options -> {
+                            if (playerRemote.panel == FireTvPlayerPanel.Options) hidePanel()
+                            else {
+                                controls = false
+                                playerRemote.panel = FireTvPlayerPanel.Options
+                            }
+                        }
+                        FireTvAction.Controls -> { controls = true; chooseControl = true }
+                        FireTvAction.ClassicSelect -> {
+                            if (controls && guideOnNextTap) showGuide()
+                            else { controls = true; guideOnNextTap = true }
+                        }
+                    }
+                }, tune = ::changeChannel)
+                if (used) return@onPreviewKeyEvent true
+            }
+            if (liveVideo || !videoFocused || recentOpen || state.error.isNotBlank()) return@onPreviewKeyEvent false
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                     if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
@@ -205,7 +288,7 @@ import kotlinx.coroutines.delay
             if (playback.beginDoubleSpeed()) { controls = false; haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
         }, release = playback::endDoubleSpeed)) {
         if (!remoteVideo && !controls && state.fullscreen && !state.guide && playing.item.type == "live") SmallIcon(Icons.Outlined.Tune, "Show playback controls", modifier = Modifier.align(Alignment.BottomEnd), tint = Color.White.copy(alpha = .6f)) { controls = true; guideOnNextTap = true }
-        if (!recentOpen && (controls || state.error.isNotBlank())) {
+        if (!panelOpen && !recentOpen && (controls || state.error.isNotBlank())) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .35f)))
             if (!state.guide) Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -247,13 +330,13 @@ import kotlinx.coroutines.delay
                 }
             }
         }
-        if (!recentOpen && state.buffering && state.error.isBlank()) {
+        if (!panelOpen && !recentOpen && state.buffering && state.error.isBlank()) {
             LoadingNotice(playing, state.loadingStage ?: LoadingStage.Buffering, controls, state.guide,
                 if (stalled) ({ chooseVersion = true }) else null) { showSlowDetails = true }
         }
         if (state.holdingDoubleSpeed) Text("2× speed", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp).background(Color.Black.copy(alpha = .75f), RoundedCornerShape(20.dp)).padding(horizontal = 12.dp, vertical = 6.dp))
-        if (!recentOpen && state.error.isNotBlank()) BoxWithConstraints(Modifier.matchParentSize()) {
+        if (!panelOpen && !recentOpen && state.error.isNotBlank()) BoxWithConstraints(Modifier.matchParentSize()) {
             val height = maxHeight
             val top = if (state.guide) 0.dp else 42.dp
             val small = maxWidth < 320.dp || height < 174.dp || hasVersions && height - top < 144.dp
@@ -292,6 +375,44 @@ import kotlinx.coroutines.delay
             Row { TextButton(onClick = { playback.play(state.next) }) { Text(if (autoplay) "Play next in $countdown" else "Play next") }; TextButton(onClick = { playback.dismissNext() }) { Text("Cancel") } }
         }
         val liveId = playing.item.id.takeIf { playing.item.type == "live" && playing.programme == null }
+        if (liveVideo) {
+            val channel = playing.item
+            val anchor = Modifier.align(Alignment.BottomCenter)
+            when (playerRemote.panel) {
+                FireTvPlayerPanel.Recent -> {
+                    val now = remote.programmes.playingNow(channel)
+                    val favourite = channel.id in remote.favouriteIds
+                    val shortcuts = buildList {
+                        add(FireTvShortcut(if (state.playWhenReady) "Pause" else "Play",
+                            if (state.playWhenReady) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, playback::togglePlay))
+                        add(FireTvShortcut(if (favourite) "Unfavourite" else "Favourite",
+                            if (favourite) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder) { remote.favourite(channel) })
+                        add(FireTvShortcut("TV guide", Icons.Outlined.GridView, ::showGuide))
+                        if (now != null && Catchup.available(channel, now)) add(FireTvShortcut("Restart", Icons.Outlined.Replay) {
+                            hidePanel()
+                            playback.play(channel, now, resume = false)
+                        })
+                        add(FireTvShortcut("Options", Icons.Outlined.Tune) { playerRemote.panel = FireTvPlayerPanel.Options })
+                    }
+                    FireTvRecentChannels(recentChannels, liveId, select = { next ->
+                        hidePanel()
+                        playback.recall(next)
+                    }, dismiss = ::hidePanel, modifier = anchor, programmes = recentProgrammes, playing = channel,
+                        actions = shortcuts, settings = remote.preferences)
+                }
+                FireTvPlayerPanel.Browser -> FireTvChannelBrowser(channel.id, remote, anchors, tune = ::changeChannel,
+                    guide = { selected -> hidePanel(); remote.openGuideAt(selected) }, dismiss = ::hidePanel)
+                FireTvPlayerPanel.Options, FireTvPlayerPanel.Versions -> FireTvQuickActions(channel, remote, playerRemote,
+                    playback, Modifier.align(Alignment.CenterEnd), ::showGuide, { trackType = it }, { showErrorDetails = true }, ::hidePanel)
+                FireTvPlayerPanel.Video -> {
+                    val candidate = playerRemote.preview
+                    if (candidate != null) FireTvSurfPreview(candidate, remote, anchor.padding(bottom = 32.dp))
+                    else if (playerRemote.notice.isNotBlank()) Text(playerRemote.notice, color = Foreground, fontSize = 14.sp,
+                        modifier = anchor.padding(bottom = 36.dp).background(Background.copy(alpha = .92f), RoundedCornerShape(13.dp))
+                            .padding(horizontal = 18.dp, vertical = 12.dp))
+                }
+            }
+        }
         if (recentOpen) FireTvRecentChannels(recentChannels, liveId, select = { channel ->
             recentOpen = false
             controls = false
@@ -302,7 +423,7 @@ import kotlinx.coroutines.delay
             recentOpen = false
             controls = true
             returnToRecentButton = true
-        }, modifier = Modifier.align(Alignment.BottomCenter), programmes = recentProgrammes)
+        }, modifier = Modifier.align(Alignment.BottomCenter), programmes = recentProgrammes, settings = remote.preferences)
     }
     if (chooseVersion && state.alternatives.isNotEmpty()) {
         val options = state.alternatives
@@ -342,6 +463,14 @@ import kotlinx.coroutines.delay
                     Text(if (playing.offlineId != null) "Reading the saved video on this device."
                         else "Still waiting for playable media. If this keeps happening, check whether another channel works and whether your provider allows another stream.", fontSize = 13.sp)
                 }
+                if (liveVideo) {
+                    playback.player.videoFormat?.let { format ->
+                        val parameters = listOfNotNull(format.sampleMimeType,
+                            if (format.width > 0 && format.height > 0) "${format.width} × ${format.height}" else null,
+                            if (format.frameRate > 0f) "${format.frameRate.toInt()} fps" else null)
+                        if (parameters.isNotEmpty()) Text(parameters.joinToString("  ·  "), color = Mint, fontSize = 14.sp)
+                    }
+                }
                 if (state.recoveryDetails.isNotEmpty()) {
                     Text("Earlier attempts", fontWeight = FontWeight.Medium)
                     state.recoveryDetails.forEach { SelectionContainer { Text(it, fontSize = 12.sp) } }
@@ -367,7 +496,7 @@ import kotlinx.coroutines.delay
                 item { TextButton(onClick = {
                     playback.player.trackSelectionParameters = playback.player.trackSelectionParameters.buildUpon().clearOverridesOfType(type).setTrackTypeDisabled(type, type == C.TRACK_TYPE_TEXT).build()
                     trackType = 0
-                }) { Text(if (type == C.TRACK_TYPE_TEXT) "Off" else "Automatic") } }
+                }, modifier = Modifier.fireTvFocus()) { Text(if (type == C.TRACK_TYPE_TEXT) "Off" else "Automatic") } }
                 if (type == C.TRACK_TYPE_AUDIO) {
                     val notice = audioTrackNotice(state.tracks)
                     if (notice.isNotBlank()) item { Text(notice, color = Muted, fontSize = 12.sp) }
@@ -392,7 +521,7 @@ import kotlinx.coroutines.delay
                     TextButton(enabled = group.isTrackSupported(index), onClick = {
                         playback.player.trackSelectionParameters = playback.player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(type, false).setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(index))).build()
                         trackType = 0
-                    }) { Text("${if (group.isTrackSelected(index)) "✓ " else ""}$label", fontSize = 12.sp) }
+                    }, modifier = Modifier.fireTvFocus()) { Text("${if (group.isTrackSelected(index)) "✓ " else ""}$label", fontSize = 12.sp) }
                 } }
                 if (groups.isEmpty() && type == C.TRACK_TYPE_TEXT) item { Text("This stream has no available subtitle tracks.", color = Muted, fontSize = 12.sp) }
             }

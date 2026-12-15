@@ -59,7 +59,27 @@ Connect Plex alongside your TV provider. A matching title gets one poster with a
 2. **Open Telly Ho! → Add a provider.** Enter your authorised playlist URL and optional XMLTV guide, use the Xtream Codes details supplied by your provider, or choose **Connect Plex** and follow the sign-in steps.
 3. **Open Guide** after the first import. Choose a group, hold a channel logo to save it and tap a listing to play. To add another source, use **Settings → Providers → +**.
 
-On Fire TV, use the directional pad to browse and Select to play. Press Down from the full-screen player controls for recent channels. On supported phones, press Home during playback for picture-in-picture.
+On supported phones, press Home during playback for picture-in-picture.
+
+<details>
+<summary><strong>Fire TV remote shortcuts</strong></summary>
+
+With live TV full screen and the controls hidden, press **Right** to swap between the last two channels you watched. Press **Select** for recent channels, current programmes and playback controls.
+
+| Button | Full-screen live TV | TV guide |
+| --- | --- | --- |
+| Up / Down | Change channel. Hold to browse and release to tune. | Move one row at the same time of day. |
+| Left | Browse channels. Press again for groups. | Previous programme. Hold for channel names, then press again for groups. |
+| Right | Previous channel | Next programme |
+| Select | Recent channels | Preview a live channel. Select it again for full screen. |
+| Hold Select | Quick actions | Toggle a favourite on a channel name or see options on a programme. |
+| Menu | Quick actions | Guide tools, including dates, search and filters |
+| Back | Close the overlay or open the guide | Close a panel or show navigation. Hold to return to the video. |
+| Rewind / Fast Forward | Page through the channel browser when open | Move a page up / down |
+
+Under **Settings → Remote control**, choose **Classic** for the previous layout or customise the shortcuts, scrolling speed and recent channels.
+
+</details>
 
 > Only add media you have permission to access and save. Catch-up, offline viewing and remote playback depend on the source, account permissions, format and device. Plex may require a subscription or download permission. Telly Ho! is an independent project.
 

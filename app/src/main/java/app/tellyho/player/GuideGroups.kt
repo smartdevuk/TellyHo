@@ -18,6 +18,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -156,7 +158,9 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
                         SmallIcon(Icons.Outlined.Close, "Close groups", action = close)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        LibraryTextField(query, { query = it }, Modifier.weight(1f),
+                        val focus = remember { FocusRequester() }
+                        if (BuildConfig.IS_FIRE_TV) LaunchedEffect(Unit) { focus.requestFocus() }
+                        LibraryTextField(query, { query = it }, Modifier.weight(1f).focusRequester(focus),
                             leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(20.dp)) },
                             placeholder = { Text("Search groups", fontSize = 14.sp) },
                             trailingIcon = {
@@ -168,7 +172,7 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         if (!multiple) {
                             Text("${matches.size} groups", Modifier.weight(1f), color = Muted, fontSize = 13.sp)
-                            TextButton(onClick = { multiple = true }) {
+                            TextButton(onClick = { multiple = true }, modifier = Modifier.fireTvFocus()) {
                                 Icon(Icons.Outlined.Checklist, null, Modifier.size(19.dp))
                                 Text(if (selected.size > 1) "Edit selection (${selected.size})" else "Select multiple",
                                     modifier = Modifier.padding(start = 5.dp), fontSize = 13.sp)
@@ -176,7 +180,7 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
                         } else {
                             Choice("Selected (${selected.size})", selectedOnly) { selectedOnly = !selectedOnly }
                             Spacer(Modifier.weight(1f))
-                            TextButton(enabled = matches.isNotEmpty() && !selectedOnly, onClick = {
+                            TextButton(enabled = matches.isNotEmpty() && !selectedOnly, modifier = Modifier.fireTvFocus(), onClick = {
                                 selected = selected + matches
                             }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                                 Text(if (query.isBlank()) "Select all" else "Select results", fontSize = 13.sp)
@@ -222,11 +226,12 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
                     }
                     if (multiple && (!compact || !keyboard)) Row(Modifier.fillMaxWidth().padding(top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { selected = emptySet(); selectedOnly = false }, enabled = selected.isNotEmpty()) {
+                        TextButton(onClick = { selected = emptySet(); selectedOnly = false }, enabled = selected.isNotEmpty(),
+                            modifier = Modifier.fireTvFocus()) {
                             Text("Clear")
                         }
                         Button(onClick = { apply(selected) }, shape = RoundedCornerShape(13.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).fireTvFocus()) {
                             Text(when (selected.size) {
                                 0 -> "Show all groups"
                                 1 -> "Show 1 group"
@@ -251,7 +256,7 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
         .background(if (chosen) Selection else Tile)
         .then(if (chosen) Modifier.border(1.dp, Mint.copy(alpha = .46f), RoundedCornerShape(12.dp)) else Modifier)
-        .then(action).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+        .fireTvFocus().then(action).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = tint)
         if (multiple) Icon(if (chosen) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,

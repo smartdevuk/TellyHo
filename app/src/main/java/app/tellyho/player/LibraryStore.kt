@@ -229,7 +229,7 @@ class LibraryStore(context: Context, private val secrets: Secrets, name: String 
         if (previous.matchIdentity() != refreshed.matchIdentity()) rebuildTitleGroups(db, item.id, item.type)
     }
 
-    fun library(type: String, search: String = "", category: String = "", sourceId: String = "", genre: String = "", favouritesOnly: Boolean = false, catchupOnly: Boolean = false, limit: Int = 120, sort: LibrarySort = LibrarySort.Recent, collection: String = "", groups: Set<String> = emptySet()): List<Channel> {
+    fun library(type: String, search: String = "", category: String = "", sourceId: String = "", genre: String = "", favouritesOnly: Boolean = false, catchupOnly: Boolean = false, limit: Int = 120, sort: LibrarySort = LibrarySort.Recent, collection: String = "", groups: Set<String> = emptySet(), offset: Int = 0, compactLive: Boolean = false): List<Channel> {
         val args = mutableListOf<String>()
         val where = mutableListOf("i.available=1", if (type == "all") "i.type IN('movie','series')" else "i.type=?".also { args.add(type) })
         if (search.isNotBlank()) {
@@ -274,7 +274,27 @@ class LibraryStore(context: Context, private val secrets: Secrets, name: String 
                 return groupedTitles("SELECT i.groupId FROM items i WHERE $conditions ORDER BY $order", args, limit, sourceId)
             }
         }
-        return queryItems("$selection WHERE $conditions ORDER BY $order LIMIT ${limit.coerceIn(1, 10000)}", args)
+        val page = " WHERE $conditions ORDER BY $order LIMIT ${limit.coerceIn(1, 10000)} OFFSET ${offset.coerceAtLeast(0)}"
+        if (compactLive && type == "live") {
+            // The channel browser only needs tuning information and the small logo, even for large groups.
+            val join = when {
+                collection.isNotEmpty() -> "items i JOIN collection_members members ON members.itemId=i.id"
+                favouritesOnly -> "favourites saved CROSS JOIN items i ON i.id=saved.itemId"
+                else -> "items i"
+            }
+            val columns = "i.id,i.sourceId,i.key,i.name,i.category,i.epg,i.logo,i.catchupDays,i.sortOrder,i.streamCipher"
+            return readableDatabase.rawQuery("SELECT $columns FROM $join$page", args.toTypedArray()).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) add(Channel(
+                        id = cursor.getString(0), sourceId = cursor.getString(1), key = cursor.getString(2),
+                        name = cursor.getString(3), category = cursor.getString(4), epg = cursor.getString(5),
+                        logo = cursor.getString(6), catchupDays = cursor.getInt(7), order = cursor.getInt(8),
+                        streamCipher = cursor.getString(9)
+                    ))
+                }
+            }
+        }
+        return queryItems("$selection$page", args)
     }
     fun categories(type: String, source: String = ""): List<String> {
         val provider = if (source.isBlank()) "" else " AND sourceId=?"
@@ -333,7 +353,7 @@ class LibraryStore(context: Context, private val secrets: Secrets, name: String 
         require(ids.distinct().size == ids.size && ids.toSet() == favourites().map { it.id }.toSet()) { "Your favourites changed. Reopen this list and try again." }
         ids.forEachIndexed { index, id -> db.update("favourites", ContentValues().apply { put("position", index) }, "id=?", arrayOf(id)) }
     }
-    fun recent(): List<Channel> = queryItems("$decorated INNER JOIN recent r ON r.itemId=i.id WHERE i.type='live' AND i.available=1 ORDER BY r.watchedAt DESC,r.rowid DESC LIMIT 18")
+    fun recent(): List<Channel> = queryItems("$decorated INNER JOIN recent r ON r.itemId=i.id WHERE i.type='live' AND i.available=1 ORDER BY r.watchedAt DESC,r.rowid DESC LIMIT ${if (BuildConfig.IS_FIRE_TV) 21 else 18}")
     fun recordLive(id: String, watchedAt: Long = System.currentTimeMillis()) {
         writableDatabase.execSQL("""
             INSERT OR REPLACE INTO recent(itemId,watchedAt)

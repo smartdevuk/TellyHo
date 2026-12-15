@@ -40,8 +40,12 @@ class FireTvGuideGridTest {
     }
     private val played = mutableListOf<Channel>()
     private val library = mutableStateOf(LibraryState())
+    private val tvSession = FireTvGuideSession()
+    private val preview = mutableStateOf(false)
+    private var fullScreenRestored = false
 
     private fun showGuide(fullscreen: Boolean = true, limit: Int = 120, anchor: Long = start, more: () -> Unit = {}) {
+        preview.value = fullscreen
         fun show(channel: Channel, name: String, from: Int, until: Int) =
             Programme("test", channel.epg, name, start + from * 60_000L, start + until * 60_000L)
         val schedule = channels.mapIndexed { index, channel ->
@@ -59,7 +63,8 @@ class FireTvGuideGridTest {
             SideEffect { input.requestInputMode(InputMode.Keyboard) }
             TellyHoTheme {
                 Box(Modifier.height(220.dp)) {
-                    GuideScreen(library.value, fullscreen, {}, { channel, _ -> played.add(channel) }, {}, {}, more)
+                    GuideScreen(library.value, preview.value, {}, { channel, _ -> played.add(channel) }, {}, {}, more,
+                        playingId = channels.first().id, tvSession = tvSession, returnToVideo = { fullScreenRestored = true })
                 }
             }
         }
@@ -254,5 +259,143 @@ class FireTvGuideGridTest {
         repeat(30) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
         compose.onNodeWithText("Bulletin 138").assertIsFocused().assertIsDisplayed()
         assertTrue("Offscreen bulletins accumulated while scrolling", composedBulletins() < 48)
+    }
+
+    @Test fun pagingAndOpeningToolsNeverLeaveTheSelectedTimeSlotOrRestartTheStream() {
+        showGuide()
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithText("Later Channel 1").assertIsFocused()
+        press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+        compose.runOnIdle {
+            assertTrue(tvSession.row > 0)
+            assertEquals(start + 1_800_000L, tvSession.timeline)
+        }
+        press(KeyEvent.KEYCODE_MEDIA_REWIND)
+        compose.onNodeWithText("Later Channel 1").assertIsFocused()
+        press(KeyEvent.KEYCODE_MENU)
+        compose.onNodeWithContentDescription("Guide tools").assertIsFocused()
+        press(KeyEvent.KEYCODE_MENU)
+        compose.onNodeWithText("Later Channel 1").assertIsFocused()
+        press(KeyEvent.KEYCODE_MENU)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertTrue(fullScreenRestored)
+        assertTrue(played.isEmpty())
+    }
+
+    @Test fun sameTimeSurvivesGuideLayoutChangesAndRemovalOfTheSelectedChannel() {
+        showGuide()
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        repeat(3) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        compose.onNodeWithText("Later Channel 4").assertIsFocused()
+        compose.runOnIdle { preview.value = false }
+        compose.onNodeWithText("Later Channel 4").assertIsFocused()
+        compose.runOnIdle { library.value = library.value.copy(items = channels - channels[3]) }
+        compose.onNodeWithText("Later Channel 5").assertIsFocused()
+        compose.runOnIdle { preview.value = true }
+        compose.onNodeWithText("Later Channel 5").assertIsFocused()
+        assertTrue(played.isEmpty())
+    }
+
+    @Test fun earlyLeftRepeatIsStillAShortPressAndHeldLeftThenRightRestoresTheOriginalShow() {
+        showGuide()
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        compose.runOnIdle {
+            val view = compose.activity.window.decorView
+            val time = SystemClock.uptimeMillis()
+            val key = KeyEvent.KEYCODE_DPAD_LEFT
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, time))
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, time, 60, repeat = 2))
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_UP, time, 90))
+        }
+        compose.onNodeWithText("Early Channel 1").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.runOnIdle {
+            val view = compose.activity.window.decorView
+            val time = SystemClock.uptimeMillis()
+            val key = KeyEvent.KEYCODE_DPAD_LEFT
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, time))
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_UP, time, ViewConfiguration.getLongPressTimeout() + 60L))
+        }
+        compose.onNodeWithContentDescription("Channel 1").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("Later Channel 1").assertIsFocused()
+    }
+
+    @Test fun failedPaginationCanBeRetriedWithoutLeavingTheProgramme() {
+        var requests = 0
+        showGuide(limit = 2) { requests++ }
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        compose.runOnIdle { library.value = library.value.copy(guidePageError = 1) }
+        compose.onNodeWithText("Feature film").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals(2, requests)
+        compose.runOnIdle { library.value = library.value.copy(items = channels, guideEnd = true) }
+        compose.onNodeWithText("No programme information").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("Later Channel 4").assertIsFocused()
+    }
+
+    @Test fun missingProgrammeNeverTunesLiveAndAListingAppearingDuringSelectCannotActivate() {
+        showGuide()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        val down = SystemClock.uptimeMillis()
+        compose.runOnIdle {
+            compose.activity.window.decorView.dispatchKeyEvent(dpadEvent(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.ACTION_DOWN, down))
+            val news = Programme("test", "epg-3", "New listing", start, start + 3_600_000)
+            library.value = library.value.copy(programmes = library.value.programmes + ("test:epg-3" to listOf(news)))
+        }
+        compose.onNodeWithText("New listing").assertIsFocused()
+        compose.runOnIdle {
+            compose.activity.window.decorView.dispatchKeyEvent(dpadEvent(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.ACTION_UP, down, 90))
+        }
+        compose.onNodeWithText("Watch live").assertDoesNotExist()
+        compose.runOnIdle { library.value = library.value.copy(programmes = library.value.programmes - "test:epg-3") }
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithText("Watch live").assertIsDisplayed()
+        assertTrue(played.isEmpty())
+    }
+
+    @Test fun reselectingTheLiveChannelRestoresThePictureWithoutRetuning() {
+        showGuide()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertTrue(fullScreenRestored)
+        assertTrue(played.isEmpty())
+    }
+
+    @Test fun menuOpensGroupsAndRightReturnsToTheSameProgrammeWithoutTuning() {
+        showGuide()
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        press(KeyEvent.KEYCODE_MENU)
+        repeat(6) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("Later Channel 1").assertIsFocused()
+        assertTrue(played.isEmpty())
+    }
+
+    @Test fun advancingPastTheLastKnownShowKeepsTheCursorUntilFurtherListingsArrive() {
+        showGuide()
+        repeat(4) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        compose.onNode(hasText("No programme information") and isFocused()).assertIsDisplayed()
+        compose.runOnIdle {
+            val news = Programme("test", "epg-1", "Breaking news", start + 420 * 60_000L, start + 450 * 60_000L)
+            val programmes = library.value.programmes
+            library.value = library.value.copy(programmes = programmes + ("test:epg-1" to (programmes.getValue("test:epg-1") + news)))
+        }
+        compose.onNodeWithText("Breaking news").assertIsFocused().assertIsDisplayed()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithText("Evening Channel 1").assertIsFocused()
+    }
+
+    @Test fun explicitlyMovingUpFromTheFirstChannelCanReachTheGuideBarAndReturn() {
+        showGuide()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithText("Favourites").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithContentDescription("Channel 1").assertIsFocused()
     }
 }

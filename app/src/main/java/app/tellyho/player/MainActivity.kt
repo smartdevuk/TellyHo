@@ -42,6 +42,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.draw.clip
@@ -57,6 +58,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -206,11 +208,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, val guide: Boolean, val isPlaying: Boolean)
+private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, val guide: Boolean, val isPlaying: Boolean, val failed: Boolean)
 
 @Composable private fun PlayerControls(playback: Playback, state: State<PlaybackState>, bounds: Modifier,
-                                       recent: List<Channel>, programmes: Map<String, List<Programme>>, openGuide: () -> Unit) {
-    PlayerOverlay(playback, state.value, bounds, recent, programmes, openGuide)
+                                       recent: List<Channel>, programmes: Map<String, List<Programme>>,
+                                       remote: FireTvPlayerData?, openGuide: () -> Unit) {
+    val defaults = remember { FireTvPlayerData() }
+    PlayerOverlay(playback, state.value, bounds, recent, programmes, remote = remote ?: defaults, openGuide = openGuide)
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -219,7 +223,7 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
     val playbackState = playback.state.collectAsStateWithLifecycle()
     // Position ticks belong to the transport controls, not the guide, library or video surface.
     val player by remember(playbackState) { derivedStateOf(structuralEqualityPolicy()) {
-        with(playbackState.value) { PlayerLayout(playing, fullscreen, guide, isPlaying) }
+        with(playbackState.value) { PlayerLayout(playing, fullscreen, guide, isPlaying, error.isNotBlank()) }
     } }
     val context = LocalContext.current
     val activity = context as ComponentActivity
@@ -343,11 +347,46 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
             catch (_: Exception) { viewModel.message("The provider details could not be unlocked on this phone.") }
         }
     }
+    val tvSession = if (BuildConfig.IS_FIRE_TV) remember { FireTvGuideSession() } else null
+    var railRequest by remember { mutableIntStateOf(0) }
+    var railFocused by remember { mutableStateOf(false) }
+    var playbackSettings by remember { mutableStateOf(false) }
+    var pictureSize by remember { mutableStateOf(if (BuildConfig.IS_FIRE_TV)
+        viewModel.repository.preferences.getString("tvPicture", "Fit") ?: "Fit" else "Fit") }
+    val remote = if (tvSession != null && player.fullscreen && !player.guide && player.playing != null) {
+        fireTvPlayerData(viewModel, state, playback, requireNotNull(player.playing), pictureSize, {
+            pictureSize = when (pictureSize) { "Fit" -> "Zoom"; "Zoom" -> "Stretch"; else -> "Fit" }
+            viewModel.repository.preferences.edit { putString("tvPicture", pictureSize) }
+        }, settings = {
+            playbackSettings = true
+            playback.fullscreen(false)
+            viewModel.navigate(Section.Settings)
+        }) { filters, channel, index ->
+            channel?.let { tvSession.focusChannel(it.id) } ?: tvSession.focusGrid()
+            viewModel.openTvGuide(filters, index)
+            playback.guide(true)
+        }
+    } else null
     fun openGuide() {
+        if (remote != null) {
+            remote.showGuide()
+            return
+        }
         viewModel.openGuide()
         playback.guide(true)
     }
-    fun showGuideMenus() { playback.fullscreen(false); returnToPhone = true }
+    fun showGuideMenus() {
+        tvSession?.focusRail()
+        railRequest++
+        playback.fullscreen(false)
+        returnToPhone = true
+    }
+    fun watchFromGuide(channel: Channel, programme: Programme?, restart: Boolean = false) {
+        playback.play(channel, programme, resume = !restart && programme?.current() != true)
+        if (BuildConfig.IS_FIRE_TV) playback.guide(true)
+    }
+    val playingId = player.playing?.item?.id?.takeUnless { BuildConfig.IS_FIRE_TV && player.failed }
+    val returnToVideo: (() -> Unit)? = if (player.playing != null) playback::fullscreenVideo else null
     LaunchedEffect(state.section, player.fullscreen) { if (state.section != Section.Guide || player.fullscreen) returnToPhone = false }
     LaunchedEffect(state.message) { if (state.message.isNotBlank()) { snackbar.showSnackbar(state.message); viewModel.clearMessage() } }
     LaunchedEffect(viewModel) { viewModel.favouriteFeedback.collectLatest { message ->
@@ -362,7 +401,9 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
     }
     LaunchedEffect(player.isPlaying) { if (player.isPlaying) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     LaunchedEffect(playerBounds) { videoBounds(playerBounds) }
-    BackHandler(enabled = showSource || showReminders || state.detail != null || player.fullscreen || (!returnToPhone && state.section != Section.Home)) {
+    val guideToRail = BuildConfig.IS_FIRE_TV && !railFocused && state.section == Section.Guide
+    BackHandler(enabled = showSource || showReminders || state.detail != null || player.fullscreen || guideToRail ||
+        (!returnToPhone && state.section != Section.Home && !(BuildConfig.IS_FIRE_TV && railFocused))) {
         when {
             showReminders -> showReminders = false
             showSource -> { showSource = false; editingSource = null; editingConnection = null }
@@ -370,17 +411,12 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
             player.fullscreen && player.guide -> showGuideMenus()
             player.fullscreen && player.playing?.item?.type == "live" -> openGuide()
             player.fullscreen -> playback.fullscreen(false)
+            guideToRail -> showGuideMenus()
             else -> viewModel.back()
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(Background).onPreviewKeyEvent { key ->
-        if (!BuildConfig.IS_FIRE_TV || key.nativeKeyEvent.keyCode != KeyEvent.KEYCODE_MENU || !player.fullscreen || player.playing?.item?.type != "live") return@onPreviewKeyEvent false
-        if (key.nativeKeyEvent.action == KeyEvent.ACTION_UP && !key.nativeKeyEvent.isCanceled) {
-            if (player.guide) playback.guide(false) else openGuide()
-        }
-        true
-    }) {
-        val expanded = maxWidth >= 900.dp
+    BoxWithConstraints(Modifier.fillMaxSize().background(Background)) {
+        val expanded = maxWidth >= 900.dp && (!BuildConfig.IS_FIRE_TV || railFocused)
         val containerWidth = maxWidth
         val containerHeight = maxHeight
         val isLandscape = maxWidth > maxHeight
@@ -389,6 +425,8 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
         val bannerInset = if (showPhoneTabs) 78.dp else 12.dp
         fun navigate(section: Section) {
             returnToPhone = false
+            playbackSettings = false
+            if (section == Section.Guide) tvSession?.focusGrid()
             viewModel.navigate(section)
         }
         val previewWidth = if (isLandscape) (containerHeight * .28f * (16f / 9)).coerceAtMost(containerWidth * .4f) else containerWidth * .52f
@@ -399,20 +437,21 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
             PlayerAnchor(Modifier.fillMaxSize()) { playerBounds = it }
         } else if (player.fullscreen && player.playing != null) {
             if (player.guide) Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(10.dp)) {
-                GuidePreview(player, playback, previewWidth, { playerBounds = it }, ::showGuideMenus)
-                GuideScreen(state, true, viewModel::filter, playback::playGuide, viewModel::favourite, viewModel::guideTime, viewModel::more, modifier = Modifier.weight(1f), playingId = player.playing?.item?.id, viewportTime = viewModel::guideViewport, remind = ::bookReminder, extendGuide = viewModel::extendVisibleGuide,
+                GuidePreview(player, playback, previewWidth, { playerBounds = it }, ::showGuideMenus, tvSession)
+                GuideScreen(state, true, viewModel::filter, { channel, programme -> watchFromGuide(channel, programme) }, viewModel::favourite, viewModel::guideTime, viewModel::more, modifier = Modifier.weight(1f), playingId = playingId, viewportTime = viewModel::guideViewport, remind = ::bookReminder, extendGuide = viewModel::extendVisibleGuide,
                     download = ::downloadProgramme, downloadedIds = downloadedIds, openOffline = ::openOffline, prefetchGuide = viewModel::prefetchGuide, refresh = viewModel::refresh, follow = ::followProgramme,
-                    fromStart = { channel, programme -> playback.play(channel, programme, resume = false) })
+                    fromStart = { channel, programme -> watchFromGuide(channel, programme, true) },
+                    tvSession = tvSession, returnToVideo = returnToVideo, playingProgramme = player.playing?.programme, openMainMenu = ::showGuideMenus)
             } else PlayerAnchor(Modifier.fillMaxSize()) { playerBounds = it }
         } else Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            if (!phone) NavigationRail(state.section, expanded, ::navigate)
+            if (!phone) NavigationRail(state.section, expanded, railRequest, { railFocused = it }, { tvSession?.focusGrid() }, ::navigate)
             Column(Modifier.weight(1f).fillMaxHeight()) {
             Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (expanded) 26.dp else if (phone && state.section == Section.Guide) 10.dp else 16.dp)) {
                 if (!(isLandscape && (state.section == Section.Guide || containerHeight < 500.dp))) {
                     LibraryHeader(state, phone, expanded, ::navigate) { showReminders = true }
                 }
                 if (player.playing != null) {
-                    if (state.section == Section.Guide) GuidePreview(player, playback, previewWidth, { playerBounds = it }, ::showGuideMenus)
+                    if (state.section == Section.Guide) GuidePreview(player, playback, previewWidth, { playerBounds = it }, ::showGuideMenus, tvSession)
                     else {
                         PlayerAnchor(Modifier.fillMaxWidth().heightIn(max = if (isLandscape) 140.dp else 230.dp).aspectRatio(16f / 9).clip(RoundedCornerShape(9.dp))) { playerBounds = it }
                         Spacer(Modifier.height(10.dp))
@@ -428,9 +467,10 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
                         }
                         Section.Discover, Section.MyList -> DiscoverScreen(state, viewModel::details, ::navigate, playback::playGuide,
                             ::bookReminder, ::followProgramme, ::downloadProgramme, downloadedIds, ::openOffline, viewModel::jumpChannel)
-                        Section.Guide -> GuideScreen(state, false, viewModel::filter, playback::playGuide, viewModel::favourite, viewModel::guideTime, viewModel::more, playingId = player.playing?.item?.id, viewportTime = viewModel::guideViewport, remind = ::bookReminder, extendGuide = viewModel::extendVisibleGuide,
+                        Section.Guide -> GuideScreen(state, false, viewModel::filter, { channel, programme -> watchFromGuide(channel, programme) }, viewModel::favourite, viewModel::guideTime, viewModel::more, playingId = playingId, viewportTime = viewModel::guideViewport, remind = ::bookReminder, extendGuide = viewModel::extendVisibleGuide,
                             download = ::downloadProgramme, downloadedIds = downloadedIds, openOffline = ::openOffline, prefetchGuide = viewModel::prefetchGuide, refresh = viewModel::refresh, follow = ::followProgramme,
-                    fromStart = { channel, programme -> playback.play(channel, programme, resume = false) })
+                            fromStart = { channel, programme -> watchFromGuide(channel, programme, true) },
+                            tvSession = tvSession, returnToVideo = returnToVideo, playingProgramme = player.playing?.programme, openMainMenu = ::showGuideMenus)
                         Section.Live -> LiveScreen(state, viewModel::filter, playback::playGuide, viewModel::favourite, viewModel::more)
                         Section.Movies, Section.Series -> MediaLibraryScreen(state, viewModel::filter, viewModel::details, viewModel::more)
                         Section.Search -> {
@@ -452,7 +492,7 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
                         Section.Settings -> SettingsScreen(state, viewModel.repository, ::edit, viewModel::refresh, { source -> if ((source.type == "plex" || player.playing?.offlineId == null) && player.playing?.item?.sourceId == source.id) playback.stop(); viewModel.deleteSource(source) }, viewModel::orderFavourites, viewModel::removeFavourite,
                             { openFavouriteFilePicker { export.launch("Telly-Ho-favourites.json") } },
                             { openFavouriteFilePicker { restore.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) } },
-                            appUpdates = appUpdates, viewModel = viewModel)
+                            appUpdates = appUpdates, viewModel = viewModel, playbackTab = playbackSettings)
                     }
                 }
             }
@@ -465,8 +505,17 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
                 this.player = playback.player; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 setEnableComposeSurfaceSyncWorkaround(true); setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER); setBackgroundColor(android.graphics.Color.BLACK)
                 if (BuildConfig.IS_FIRE_TV) { isFocusable = false; descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS }
-            } }, modifier = bounds, update = { it.player = playback.player })
-            if (!pictureInPicture) PlayerControls(playback, playbackState, bounds, state.recent, state.homeProgrammes, ::openGuide)
+            } }, modifier = bounds, update = {
+                it.player = playback.player
+                if (BuildConfig.IS_FIRE_TV) it.resizeMode = when {
+                    !player.fullscreen || player.guide -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    pictureSize == "Zoom" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    pictureSize == "Stretch" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+            })
+            if (!pictureInPicture) PlayerControls(playback, playbackState, bounds, remote?.recent ?: state.recent,
+                remote?.programmes ?: state.homeProgrammes, remote, ::openGuide)
         }
         if (!pictureInPicture) SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(start = 12.dp, end = 12.dp, bottom = bannerInset))
@@ -521,7 +570,52 @@ fun Playback.playGuide(channel: Channel, programme: Programme?) = play(channel, 
         bounds(IntRect(position.x.roundToInt(), position.y.roundToInt(), position.x.roundToInt() + coordinates.size.width, position.y.roundToInt() + coordinates.size.height))
     }.background(Color.Black))
 }
-@Composable private fun GuidePreview(player: PlayerLayout, playback: Playback, width: androidx.compose.ui.unit.Dp, bounds: (IntRect) -> Unit, showMenus: () -> Unit) {
+@Composable private fun GuidePreview(player: PlayerLayout, playback: Playback, width: androidx.compose.ui.unit.Dp, bounds: (IntRect) -> Unit,
+                                     showMenus: () -> Unit, session: FireTvGuideSession?) {
+    if (session != null) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp).onPreviewKeyEvent {
+            val event = it.nativeKeyEvent
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                        if (event.keyCode == KeyEvent.KEYCODE_MENU) session.openTools() else session.focusGrid()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            PlayerAnchor(Modifier.width(width).aspectRatio(16f / 9).clip(RoundedCornerShape(8.dp)), bounds)
+            val highlighted = session.highlighted
+            val channel = highlighted?.first ?: player.playing?.item
+            val programme = highlighted?.second ?: player.playing?.programme?.takeIf { channel?.id == player.playing?.item?.id }
+            Column(Modifier.weight(1f).padding(top = 6.dp).clearAndSetSemantics {
+                contentDescription = listOfNotNull(channel?.name, programme?.title, programme?.let(::programmeTime),
+                    programme?.description).joinToString(" · ")
+            }) {
+                Text(if (programme != null) "${channel?.name.orEmpty()}   ·   ${programmeTime(programme)}" else "TV GUIDE",
+                    color = Mint, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(programme?.title ?: channel?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(vertical = 5.dp), fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                if (!programme?.description.isNullOrBlank()) Text(programme?.description.orEmpty(), color = Muted, fontSize = 13.sp,
+                    lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (channel?.id != player.playing?.item?.id) Text("Playing  ·  ${player.playing?.item?.name.orEmpty()}",
+                    color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Button(onClick = playback::fullscreenVideo, contentPadding = PaddingValues(horizontal = 14.dp), modifier = Modifier.fireTvFocus()) {
+                    Icon(Icons.Outlined.Fullscreen, null, Modifier.size(20.dp))
+                    Text(" Full screen", fontSize = 13.sp)
+                }
+                val prefs = (LocalContext.current.applicationContext as TellyHoApplication).repository.preferences
+                if (remember(prefs) { FireTvRemoteSettings.load(prefs).showHints }) {
+                    Text("Hold Back for full screen", color = Muted, fontSize = 11.sp)
+                    Text("☰  Guide tools", color = Mint, fontSize = 11.sp)
+                }
+            }
+        }
+        return
+    }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
         val wide = maxWidth >= 600.dp
         val previewWidth = width.coerceAtMost(maxWidth * .52f)
@@ -547,10 +641,16 @@ fun Playback.playGuide(channel: Channel, programme: Programme?) = play(channel, 
         }
     }
 }
-@Composable internal fun NavigationRail(selected: Section, expanded: Boolean, navigate: (Section) -> Unit) {
+@Composable internal fun NavigationRail(selected: Section, expanded: Boolean, request: Int = 0, focus: (Boolean) -> Unit = {},
+                                        enterGuide: () -> Unit = {}, navigate: (Section) -> Unit) {
     val initialFocus = remember { FocusRequester() }
     val inputMode = LocalInputModeManager.current
-    val remoteNavigation = if (BuildConfig.IS_FIRE_TV) Modifier.focusProperties {
+    val remoteNavigation = if (BuildConfig.IS_FIRE_TV) Modifier.onFocusChanged { focus(it.hasFocus) }.onPreviewKeyEvent {
+        val event = it.nativeKeyEvent
+        if (selected != Section.Guide || event.keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) return@onPreviewKeyEvent false
+        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) enterGuide()
+        true
+    }.focusProperties {
         onEnter = {
             if (requestedFocusDirection == FocusDirection.Left) initialFocus.requestFocus()
         }
@@ -569,12 +669,13 @@ fun Playback.playGuide(channel: Channel, programme: Programme?) = play(channel, 
         NavigationItem("Settings", icons.getValue(Section.Settings), selected == Section.Settings, expanded, initialFocus) { navigate(Section.Settings) }
 
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(request) {
         if (BuildConfig.IS_FIRE_TV) {
             inputMode.requestInputMode(InputMode.Keyboard)
             initialFocus.requestFocus()
         }
     }
+    if (BuildConfig.IS_FIRE_TV) DisposableEffect(Unit) { onDispose { focus(false) } }
 }
 @Composable private fun NavigationItem(label: String, icon: ImageVector, selected: Boolean, expanded: Boolean, initialFocus: FocusRequester, click: () -> Unit) {
     val entry = if (BuildConfig.IS_FIRE_TV && selected) Modifier.focusRequester(initialFocus) else Modifier

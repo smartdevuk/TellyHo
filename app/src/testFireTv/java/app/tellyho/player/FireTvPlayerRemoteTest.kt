@@ -1,5 +1,7 @@
 package app.tellyho.player
 
+import android.os.SystemClock
+import android.view.ViewConfiguration
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,19 +32,158 @@ class FireTvPlayerRemoteTest {
     private val current = Channel(id = "one-tv", sourceId = "offline", key = "1", name = "News")
     private val previous = Channel(id = "two-tv", sourceId = "offline", key = "2", name = "Sport")
 
-    private fun show(programme: Programme? = null) {
+    private fun show(programme: Programme? = null, data: FireTvPlayerData = FireTvPlayerData()) {
         playback = Playback(compose.activity, (compose.activity.application as TellyHoApplication).repository)
         val state = PlaybackState(playing = Playing(current, programme), fullscreen = true, isPlaying = true, playWhenReady = true)
         compose.setContent { TellyHoTheme {
-            PlayerOverlay(playback, state, Modifier.fillMaxSize(), listOf(current, previous)) { guideRequests++ }
+            PlayerOverlay(playback, state, Modifier.fillMaxSize(), listOf(current, previous), remote = data) { guideRequests++ }
         } }
         compose.onNodeWithContentDescription("Video player").assertIsFocused()
     }
     private fun press(code: Int) = compose.runOnIdle { compose.activity.pressRemoteKey(code) }
     @After fun releasePlayer() { if (::playback.isInitialized) compose.runOnIdle { playback.release() } }
 
-    @Test fun selectShowsPlaybackControlsAndASecondSelectOpensTheGuide() {
+    private fun back() = compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+
+    private fun showClassic() = show(data = FireTvPlayerData(preferences = FireTvRemoteSettings(preset = FireTvPreset.Classic)))
+
+    @Test fun selectShowsRecentChannelsAndControlsUntilBackOrInactivity() {
         show()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithContentDescription("Watch Sport").assertIsFocused()
+        compose.onNodeWithText("Pause").assertIsDisplayed()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("Pause").assertIsFocused()
+        back()
+        compose.onNodeWithContentDescription("Video player").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithContentDescription("Watch Sport").assertIsFocused()
+        compose.mainClock.advanceTimeBy(8000)
+        compose.onNodeWithContentDescription("Watch Sport").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Video player").assertIsFocused()
+        assertNull(playback.state.value.playing)
+    }
+
+    @Test fun rightRecallsOnlyThePreviousConfirmedChannel() {
+        show(data = FireTvPlayerData(previous = previous))
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.runOnIdle { assertEquals(previous.id, playback.state.value.playing?.item?.id) }
+    }
+
+    @Test fun aMissingPreviousChannelGivesFeedbackWithoutInterruptingThePicture() {
+        show()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("No previous channel yet").assertIsDisplayed()
+        assertNull(playback.state.value.playing)
+    }
+
+    @Test fun keepingUpPressedShowsCandidatesAndOnlyTunesOnRelease() {
+        val film = previous.copy(id = "film", name = "Films")
+        show(data = FireTvPlayerData(channels = listOf(current, previous, film)))
+        val key = KeyEvent.KEYCODE_DPAD_UP
+        val down = SystemClock.uptimeMillis()
+        val hold = ViewConfiguration.getLongPressTimeout().toLong() + 200
+        fun step(event: KeyEvent) = compose.runOnIdle { compose.activity.window.decorView.dispatchKeyEvent(event) }
+        step(dpadEvent(key, KeyEvent.ACTION_DOWN, down))
+        compose.onNodeWithText("Sport").assertIsDisplayed()
+        step(dpadEvent(key, KeyEvent.ACTION_DOWN, down, hold, repeat = 1))
+        compose.onNodeWithText("Films").assertIsDisplayed()
+        assertNull(playback.state.value.playing)
+        step(dpadEvent(key, KeyEvent.ACTION_UP, down, hold + 30))
+        compose.runOnIdle { assertEquals(film.id, playback.state.value.playing?.item?.id) }
+    }
+
+    @Test fun backCancelsSurfingEvenWhenTheDirectionKeyIsReleasedLater() {
+        show(data = FireTvPlayerData(channels = listOf(current, previous)))
+        val down = SystemClock.uptimeMillis()
+        val view = compose.activity.window.decorView
+        compose.runOnIdle { view.dispatchKeyEvent(dpadEvent(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.ACTION_DOWN, down)) }
+        compose.onNodeWithText("Sport").assertIsDisplayed()
+        back()
+        compose.runOnIdle { view.dispatchKeyEvent(dpadEvent(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.ACTION_UP, down, 700)) }
+        compose.onNodeWithText("Release to watch").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Video player").assertIsFocused()
+        assertNull(playback.state.value.playing)
+    }
+
+    @Test fun holdingSelectOpensQuickActionsOnceAndBackRestoresVideo() {
+        show()
+        val code = KeyEvent.KEYCODE_DPAD_CENTER
+        val down = SystemClock.uptimeMillis()
+        val hold = ViewConfiguration.getLongPressTimeout().toLong() + 40
+        fun step(event: KeyEvent) = compose.runOnIdle { compose.activity.window.decorView.dispatchKeyEvent(event) }
+        step(dpadEvent(code, KeyEvent.ACTION_DOWN, down))
+        step(dpadEvent(code, KeyEvent.ACTION_DOWN, down, hold, repeat = 1))
+        compose.onNodeWithText("Add favourite").assertIsFocused()
+        step(dpadEvent(code, KeyEvent.ACTION_UP, down, hold + 15))
+        compose.onNodeWithText("Quick actions").assertIsDisplayed()
+        compose.onNodeWithText("Recent channels").assertDoesNotExist()
+        back()
+        compose.onNodeWithContentDescription("Video player").assertIsFocused()
+        press(KeyEvent.KEYCODE_MENU)
+        compose.onNodeWithText("Quick actions").assertIsDisplayed()
+        press(KeyEvent.KEYCODE_MENU)
+        compose.onNodeWithText("Quick actions").assertDoesNotExist()
+        assertNull(playback.state.value.playing)
+    }
+
+    @Test fun openingChannelVersionsReturnsToTheSameActionWithoutTuning() {
+        val alternate = current.copy(id = "low", name = "News SD")
+        show(data = FireTvPlayerData(variants = { listOf(alternate) }))
+        press(KeyEvent.KEYCODE_MENU)
+        compose.onNodeWithText("Other channel versions").assertIsDisplayed()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("Other channel versions").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithText("News SD").assertIsFocused()
+        back()
+        compose.onNodeWithText("Other channel versions").assertIsFocused()
+        assertNull(playback.state.value.playing)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithText("News SD").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.runOnIdle { assertEquals(alternate.id, playback.state.value.playing?.item?.id) }
+    }
+
+    @Test fun browserHoldingSelectWithoutARepeatOnlyTogglesFavourite() {
+        val favourites = mutableListOf<String>()
+        show(data = FireTvPlayerData(channels = listOf(current, previous), favourite = { favourites.add(it.id) }))
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        val down = SystemClock.uptimeMillis()
+        val hold = ViewConfiguration.getLongPressTimeout().toLong() + 10
+        compose.runOnIdle {
+            val view = compose.activity.window.decorView
+            view.dispatchKeyEvent(dpadEvent(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.ACTION_DOWN, down))
+            view.dispatchKeyEvent(dpadEvent(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.ACTION_UP, down, hold))
+        }
+        assertEquals(listOf(previous.id), favourites)
+        compose.onNodeWithContentDescription("Channel browser").assertIsFocused()
+        assertNull(playback.state.value.playing)
+    }
+
+    @Test fun channelBrowserOpensGroupsAndKeepsItsPositionThroughBack() {
+        var guideTarget: Channel? = null
+        show(data = FireTvPlayerData(channels = listOf(current, previous), groups = listOf("Family", "Favourites"),
+            selectedGroup = "Family", openGuideAt = { guideTarget = it }))
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription("Channel browser").assertIsFocused().assert(hasStateDescription("News"))
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused().assert(hasStateDescription("Family"))
+        back()
+        compose.onNodeWithContentDescription("Channel browser").assert(hasStateDescription("Sport"))
+        back()
+        compose.onNodeWithContentDescription("Video player").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription("Channel browser").assert(hasStateDescription("Sport"))
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals(previous.id, guideTarget?.id)
+        assertNull(playback.state.value.playing)
+    }
+
+    @Test fun classicSelectShowsPlaybackControlsAndASecondSelectOpensTheGuide() {
+        showClassic()
         compose.onNodeWithContentDescription("Pause").assertDoesNotExist()
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNodeWithContentDescription("Pause").assertIsDisplayed()
@@ -51,8 +192,8 @@ class FireTvPlayerRemoteTest {
         assertEquals(1, guideRequests)
     }
 
-    @Test fun downShowsRecentChannelsUntilBackAndReturnsFocusToTheShortcut() {
-        show()
+    @Test fun classicDownShowsRecentChannelsUntilBackAndReturnsFocusToTheShortcut() {
+        showClassic()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithContentDescription("Watch Sport").assertIsFocused()
         compose.mainClock.advanceTimeBy(6000)
@@ -69,6 +210,14 @@ class FireTvPlayerRemoteTest {
             assertTrue(playback.state.value.fullscreen)
         }
     }
+    @Test fun catchupMenuStillOpensTheGuideInsteadOfLiveShortcuts() {
+        show(Programme("offline", "news", "Earlier bulletin", 1_000, 3_601_000))
+        press(KeyEvent.KEYCODE_MENU)
+        assertEquals(1, guideRequests)
+        compose.onNodeWithText("Quick actions").assertDoesNotExist()
+        assertNull(playback.state.value.playing)
+    }
+
     @Test fun catchupCanTuneItsOwnLiveChannelFromTheRecentRail() {
         show(Programme("offline", "news", "Earlier bulletin", 1_000, 3_601_000))
         press(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -92,33 +241,30 @@ class FireTvGuideRemoteTest {
         compose.activity.library.repository.store.deleteSource("fixture")
     } }
 
-    @Test fun menuOpensGuideOnPlayingChannelAndRemoteSelectionKeepsItOpen() {
+    @Test fun backOpensGuideFromAnErrorAndRemoteSelectionKeepsItOpen() {
         compose.runOnIdle {
             val channels = seedGuide(compose.activity)
             compose.activity.playback.play(channels.first())
         }
         compose.waitUntil(10000) { compose.activity.library.state.value.items.size == 6 && compose.activity.playback.state.value.error.isNotBlank() }
-        compose.onNodeWithContentDescription("Video player").assertIsFocused()
-        press(KeyEvent.KEYCODE_MENU)
+        compose.onNodeWithText("Retry").assertIsFocused()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithContentDescription("Channel 1 FHD").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithContentDescription("Channel 2 FHD").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        compose.onNodeWithText("Programme 2").assertIsFocused()
+        compose.onNode(hasText("Programme 2") and hasClickAction()).assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithText("Programme 3").assertIsFocused()
+        compose.onNode(hasText("Programme 3") and hasClickAction()).assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_LEFT)
-        compose.onNodeWithText("Programme 3").assertIsFocused()
+        compose.onNode(hasText("Programme 3") and hasClickAction()).assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_UP)
-        compose.onNodeWithText("Programme 2").assertIsFocused()
+        compose.onNode(hasText("Programme 2") and hasClickAction()).assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.runOnIdle {
             assertEquals("channel-2", compose.activity.playback.state.value.playing?.item?.id)
             assertTrue(compose.activity.playback.state.value.guide)
         }
-        press(KeyEvent.KEYCODE_MENU)
-        compose.onNodeWithContentDescription("Video player").assertIsFocused()
-        press(KeyEvent.KEYCODE_MENU)
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithContentDescription("Main navigation").assertIsDisplayed()
         compose.runOnIdle { assertFalse(compose.activity.playback.state.value.fullscreen) }
