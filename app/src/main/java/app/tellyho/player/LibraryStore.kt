@@ -11,6 +11,13 @@ class LibraryStore(context: Context, private val secrets: Secrets, name: String 
     internal val preferences = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
     init { setWriteAheadLoggingEnabled(true) }
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (BuildConfig.IS_FIRE_TV && !db.isReadOnly) {
+            // The guide pages in provider order. Keep the index small by excluding the VOD catalogue.
+            db.execSQL("CREATE INDEX IF NOT EXISTS tv_live_order ON items(type,available,sortOrder,id) WHERE type='live' AND available=1")
+        }
+    }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE sources(id TEXT PRIMARY KEY,name TEXT NOT NULL,type TEXT NOT NULL,connection TEXT NOT NULL,timezone TEXT NOT NULL DEFAULT 'UTC',syncedAt INTEGER NOT NULL DEFAULT 0,attemptedAt INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'ready',error TEXT NOT NULL DEFAULT '')")
         val fields = "id TEXT PRIMARY KEY,sourceId TEXT NOT NULL,key TEXT NOT NULL,type TEXT NOT NULL,name TEXT NOT NULL,category TEXT NOT NULL,epg TEXT NOT NULL,logo TEXT NOT NULL,description TEXT NOT NULL,extension TEXT NOT NULL,catchupDays INTEGER NOT NULL,sortOrder INTEGER NOT NULL,added INTEGER NOT NULL,year TEXT NOT NULL,genres TEXT NOT NULL,available INTEGER NOT NULL,parentId TEXT NOT NULL,season INTEGER NOT NULL,episode INTEGER NOT NULL,duration INTEGER NOT NULL,streamCipher TEXT NOT NULL"
@@ -177,9 +184,10 @@ class LibraryStore(context: Context, private val secrets: Secrets, name: String 
             }
         }
         if (types == null || "live" in types) {
-            val candidates = queryItems("SELECT * FROM items WHERE sourceId=? AND type='live' AND available=1", listOf(sourceId))
-            val candidatesByName = candidates.groupBy { ChannelMatcher.name(it.name).replace(" ", "") }
             val favourites = favourites().filter { it.sourceId == sourceId }
+            val candidates = if (BuildConfig.IS_FIRE_TV && favourites.isEmpty()) emptyList()
+                else queryItems("SELECT * FROM items WHERE sourceId=? AND type='live' AND available=1", listOf(sourceId))
+            val candidatesByName = candidates.groupBy { ChannelMatcher.name(it.name).replace(" ", "") }
             val reserved = favourites.mapNotNull { it.itemId }.toMutableSet()
             favourites.forEach { favourite ->
                 favourite.itemId?.let(reserved::remove)
@@ -231,7 +239,11 @@ class LibraryStore(context: Context, private val secrets: Secrets, name: String 
 
     fun library(type: String, search: String = "", category: String = "", sourceId: String = "", genre: String = "", favouritesOnly: Boolean = false, catchupOnly: Boolean = false, limit: Int = 120, sort: LibrarySort = LibrarySort.Recent, collection: String = "", groups: Set<String> = emptySet(), offset: Int = 0, compactLive: Boolean = false): List<Channel> {
         val args = mutableListOf<String>()
-        val where = mutableListOf("i.available=1", if (type == "all") "i.type IN('movie','series')" else "i.type=?".also { args.add(type) })
+        val where = mutableListOf("i.available=1", when {
+            type == "all" -> "i.type IN('movie','series')"
+            BuildConfig.IS_FIRE_TV && compactLive && type == "live" -> "i.type='live'"
+            else -> "i.type=?".also { args.add(type) }
+        })
         if (search.isNotBlank()) {
             val term = "%${search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%"
             if (type == "live") {
@@ -274,7 +286,8 @@ class LibraryStore(context: Context, private val secrets: Secrets, name: String 
                 return groupedTitles("SELECT i.groupId FROM items i WHERE $conditions ORDER BY $order", args, limit, sourceId)
             }
         }
-        val page = " WHERE $conditions ORDER BY $order LIMIT ${limit.coerceIn(1, 10000)} OFFSET ${offset.coerceAtLeast(0)}"
+        val maximum = if (BuildConfig.IS_FIRE_TV && type == "live") FireTvChannelLimit else 10_000
+        val page = " WHERE $conditions ORDER BY $order LIMIT ${limit.coerceIn(1, maximum)} OFFSET ${offset.coerceAtLeast(0)}"
         if (compactLive && type == "live") {
             // The channel browser only needs tuning information and the small logo, even for large groups.
             val join = when {
@@ -319,12 +332,13 @@ class LibraryStore(context: Context, private val secrets: Secrets, name: String 
     } }
     fun toggleFavourite(item: Channel) = transaction { db ->
         val existing = db.rawQuery("SELECT id FROM favourites WHERE itemId=?", arrayOf(item.id)).use { if (it.moveToFirst()) it.getString(0) else null }
-        if (existing != null) db.delete("favourites", "id=?", arrayOf(existing)) else {
-            val next = android.database.DatabaseUtils.longForQuery(db, "SELECT COALESCE(MAX(position),-1)+1 FROM favourites", null)
-            db.insertOrThrow("favourites", null, ContentValues().apply {
-                put("id", newId()); put("sourceId", item.sourceId); put("name", item.name); put("epg", item.epg); put("preferredKey", item.key); put("quality", ChannelMatcher.quality(item.name)); put("catchup", if (item.catchupDays > 0) 1 else 0); put("position", next); put("itemId", item.id)
-            })
-        }
+        if (existing != null) db.delete("favourites", "id=?", arrayOf(existing)) else appendFavourite(db, item)
+    }
+    internal fun appendFavourite(db: SQLiteDatabase, item: Channel) {
+        val next = android.database.DatabaseUtils.longForQuery(db, "SELECT COALESCE(MAX(position),-1)+1 FROM favourites", null)
+        db.insertOrThrow("favourites", null, ContentValues().apply {
+            put("id", newId()); put("sourceId", item.sourceId); put("name", item.name); put("epg", item.epg); put("preferredKey", item.key); put("quality", ChannelMatcher.quality(item.name)); put("catchup", if (item.catchupDays > 0) 1 else 0); put("position", next); put("itemId", item.id)
+        })
     }
     fun removeFavourite(id: String) { writableDatabase.delete("favourites", "id=?", arrayOf(id)) }
     fun restoreFavourites(profiles: List<Favourite>): Int {

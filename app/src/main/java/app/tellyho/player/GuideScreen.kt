@@ -168,7 +168,8 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                            refresh: (Source) -> Unit = {}, follow: (String) -> Unit = {},
                            fromStart: (Channel, Programme) -> Unit = { channel, programme -> play(channel, programme) },
                            tvSession: FireTvGuideSession? = null, returnToVideo: (() -> Unit)? = null,
-                           playingProgramme: Programme? = null, openMainMenu: (() -> Unit)? = null) {
+                           playingProgramme: Programme? = null, openMainMenu: (() -> Unit)? = null,
+                           setupFavourites: (() -> Unit)? = null) {
     val window = LocalWindowInfo.current.containerSize
     val windowWidth = with(LocalDensity.current) { window.width.toDp() }
     val windowHeight = with(LocalDensity.current) { window.height.toDp() }
@@ -222,6 +223,13 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         }
     }
     val chooseGroups = { menu = GuideMenu.Groups }
+    fun toggleFavourites() {
+        if (setupFavourites != null && !state.hasTvFavourites && !state.filters.favourites) setupFavourites()
+        else {
+            filter { it.copy(favourites = !it.favourites) }
+            session?.focusGrid()
+        }
+    }
     fun watch(channel: Channel, programme: Programme?) {
         if (session != null && returnToVideo != null && channel.id == playingId && playingProgramme?.start == programme?.start) returnToVideo()
         else play(channel, programme)
@@ -240,7 +248,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         val at = time.coerceAtLeast(now - 30L * 86_400_000)
         if (session != null) {
             session.timeline = at
-            session.position = session.position?.let { GuidePosition(it.channelId, at) }
+            session.position?.let { session.rememberPosition(GuidePosition(it.channelId, at)) }
             session.focusGrid()
         }
         guideTime(at)
@@ -249,20 +257,21 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         val key = it.nativeKeyEvent
         if (key.keyCode != android.view.KeyEvent.KEYCODE_MENU) false else {
             if (key.action == android.view.KeyEvent.ACTION_UP && !key.isCanceled) {
-                if (settings?.preset == FireTvPreset.Classic && returnToVideo != null) returnToVideo()
-                else session.openTools()
+                session.openTools()
             }
             true
         }
     }
     val toolbar = remember { FocusRequester() }
+    val panelOpen = session != null && (session.tools || groupPanel)
     GuideSurface(modifier, session != null, menuKey, panel = {
-        if (session != null && (session.tools || groupPanel)) {
+        if (session != null && settings != null && panelOpen) {
             fun dismiss() {
                 groupPanel = false
                 session.tools = false
             }
-            FireTvGuidePanel(state, groupPanel, returnToVideo != null, filter, close = {
+            FireTvGuidePanel(state, groupPanel, returnToVideo != null, setupFavourites != null,
+                settings, preferences, filter, close = {
                 dismiss()
                 session.focusGrid()
             }, rail = openMainMenu?.let { open -> { dismiss(); session.focusRail(); open() } },
@@ -272,6 +281,10 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     val cursor = session.timeline ?: now.takeIf { it in start until end } ?: start
                     dismiss()
                     when (action) {
+                        GuideTool.Setup -> setupFavourites?.invoke()
+                        GuideTool.Favourites -> toggleFavourites()
+                        GuideTool.Catchup -> { filter { it.copy(catchup = !it.catchup) }; session.focusGrid() }
+                        GuideTool.ClearSearch -> { filter { it.copy(search = "") }; session.focusGrid() }
                         GuideTool.Video -> returnToVideo?.invoke()
                         GuideTool.Groups -> groupPanel = true
                         GuideTool.AllGroups -> menu = GuideMenu.Groups
@@ -286,8 +299,10 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         }
     }) {
         if (session != null) {
-            FireTvGuideBar(state, settings?.showHints == true, scroll, anchor, pixelsPerMinute, filter, session, toolbar,
-                openGroups = { groupPanel = true }, clear = { filter { it.copy(search = "") } })
+            FireTvGuideBar(state, settings?.showHints == true, scroll, anchor, pixelsPerMinute, session, toolbar,
+                toggleFavourites = ::toggleFavourites, toggleCatchup = { filter { it.copy(catchup = !it.catchup) } },
+                openGroups = { groupPanel = true }, clear = { filter { it.copy(search = "") } },
+                gridAvailable = !changingGroup && state.items.isNotEmpty(), panelOpen = panelOpen)
         } else if (compact) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val showArrows = maxWidth >= (692 * LocalDensity.current.fontScale).dp
@@ -324,9 +339,15 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         } else if (state.items.isEmpty()) {
             val noFavourites = state.filters.favourites && state.favourites.isEmpty()
             QuietEmpty(if (noFavourites) "Keep your channels close." else "No matching channels.",
-                if (noFavourites) "Hold a channel icon to add it to your favourites." else "Try another group or clear the filters.",
-                actionLabel = "Show all channels", action = {
-                    filter { Filters(favourites = false) }
+                when {
+                    session != null && state.filters.catchup -> "Press Menu to turn off Catch-up only or choose another group."
+                    session != null -> "Press Menu for quick filters and channel groups."
+                    noFavourites -> "Hold a channel icon to add it to your favourites."
+                    else -> "Try another group or clear the filters."
+                },
+                actionLabel = if (session != null && state.filters.catchup) "Show channels without catch-up too" else "Show all channels", action = {
+                    if (session != null && state.filters.catchup) filter { it.copy(catchup = false) }
+                    else filter { Filters(favourites = false) }
                 })
         } else {
             val channelWidth = if (windowWidth < 600.dp) 58.dp else 156.dp
@@ -359,8 +380,12 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                 val end = start + (scroll.viewportSize * 60_000.0 / pixelsPerMinute).roundToLong()
                 return if (now in start until end) now else start
             }
+            if (panelOpen && remote != null) SideEffect { remote.suspendFocus() }
             LaunchedEffect(remote, session?.request, state.guideJump, rows) {
-                if (session?.tools != true && !groupPanel) remote?.restore(state.items, playingId, anchor, timelineEnd)
+                if (session != null && !panelOpen) {
+                    session.enter(state.displayedGuideFilters ?: state.filters, state.items)
+                    remote?.restore(state.items, playingId, anchor, timelineEnd)
+                }
             }
             if (remote != null && session != null) {
                 var pageError by remember(remote) { mutableIntStateOf(state.guidePageError) }
@@ -370,7 +395,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                 }
                 LaunchedEffect(remote, state.items, state.programmes, state.guideBuffer, now) {
                     snapshotFlow { remote.position }.collect { position ->
-                        val index = state.items.indexOfFirst { it.id == position?.channelId }
+                        val index = remote.rowOf(state.items, position?.channelId)
                         val channel = state.items.getOrNull(index) ?: return@collect
                         session.row = index
                         val programme = if (position?.time != null) remote.resolve(schedule(channel), position)
@@ -383,7 +408,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                 if (remote == null) return@LaunchedEffect
                 snapshotFlow { remote.pending?.channelId }.collectLatest { channelId ->
                     if (channelId == null) return@collectLatest
-                    val index = state.items.indexOfFirst { it.id == channelId }
+                    val index = remote.rowOf(state.items, channelId)
                     val visible = rows.layoutInfo.visibleItemsInfo
                     if (index >= 0 && visible.none { it.key == channelId }) {
                         remote.parkFocus()
@@ -651,7 +676,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
             GuideAction(Icons.Outlined.LiveTv, "Watch live", true) { emptySlot = null; watch(channel, null) }
         }
     }
-    if (menu == GuideMenu.Groups) GuideGroupPicker(state, filter) { menu = null }
+    if (menu == GuideMenu.Groups) GuideGroupPicker(state, filter, preferences) { menu = null; session?.focusGrid() }
     if (menu == GuideMenu.Search) {
         GuideSheet("Search the guide", { menu = null }) {
             val requester = remember { FocusRequester() }

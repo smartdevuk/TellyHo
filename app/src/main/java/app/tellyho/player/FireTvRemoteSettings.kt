@@ -179,7 +179,7 @@ internal data class FireTvRemoteSettings(
 
         HorizontalDivider(color = Line, modifier = Modifier.padding(vertical = 5.dp))
         Text("TV guide", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-        Text("Hold Left for channel names. Rewind and Fast Forward move a page at a time. Hold Back to return to the video.",
+        Text("Menu opens Quick filters. Hold Left for channel names, then hold Select to toggle a favourite. Rewind and Fast Forward move a page. Hold Back for full screen.",
             fontSize = 12.sp, lineHeight = 17.sp, color = Muted)
     }
 

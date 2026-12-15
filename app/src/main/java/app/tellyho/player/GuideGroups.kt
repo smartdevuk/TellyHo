@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -50,6 +51,7 @@ internal fun Filters.availableGuideGroups(categories: List<String>, collections:
     val selected = collection.takeIf { key -> collections.any { it.id == key } }.orEmpty()
     val filtered = withGuideGroups(retained, selected).copy(source = provider)
     if (!favourites || hasFavourites) return filtered
+    if (BuildConfig.IS_FIRE_TV) return filtered.withGuideGroups(emptySet()).copy(favourites = false)
     return if (selected.isNotEmpty() || retained.isNotEmpty()) filtered.copy(favourites = false)
         else filtered.copy(favourites = false, category = categories.firstOrNull(String::isNotBlank).orEmpty())
 }
@@ -122,14 +124,24 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
     }
 }
 
-@Composable internal fun GuideGroupPicker(state: LibraryState, filter: ((Filters) -> Filters) -> Unit, close: () -> Unit) {
+@Composable internal fun GuideGroupPicker(state: LibraryState, filter: ((Filters) -> Filters) -> Unit,
+                                           preferences: android.content.SharedPreferences, close: () -> Unit) {
     val current = state.filters
     var query by remember { mutableStateOf("") }
     var selected by remember(current.source) { mutableStateOf(current.selectedGroups) }
     var multiple by remember(current.source) { mutableStateOf(false) }
     var selectedOnly by remember(current.source) { mutableStateOf(false) }
     val providers = state.sources.filter { it.type != "plex" }
-    val orderedGroups = remember(state.categories, current.selectedGroups) { sortedGroups(state.categories, current.selectedGroups) }
+    val shortcuts = remember(current.source, preferences) {
+        if (BuildConfig.IS_FIRE_TV) FireTvGroups.load(preferences, current.source) else null
+    }
+    val orderedGroups = remember(state.categories, current.selectedGroups, shortcuts) {
+        if (shortcuts == null) sortedGroups(state.categories, current.selectedGroups)
+        else {
+            val (selectedGroups, rest) = shortcuts.ordered(state.categories).partition { it in current.selectedGroups }
+            selectedGroups + rest
+        }
+    }
     val matches = remember(orderedGroups, query, selectedOnly, selected.takeIf { selectedOnly }) {
         val term = query.trim()
         orderedGroups.filter { it.isNotBlank() && (!selectedOnly || it in selected) &&
@@ -141,11 +153,21 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
     val grid = rememberLazyGridState()
     LaunchedEffect(query, selectedOnly, multiple, current.source) { grid.scrollToItem(0) }
     fun apply(names: Set<String>, collection: String = "") {
-        filter { it.withGuideGroups(names, collection).copy(favourites = false) }
+        filter { it.withGuideGroups(names, collection).copy(favourites = false, search = if (BuildConfig.IS_FIRE_TV) "" else it.search) }
         close()
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.widthIn(max = 840.dp).fillMaxWidth().fillMaxHeight(.97f).imePadding().padding(horizontal = 7.dp),
+        val focus = remember { FocusRequester() }
+        val remote = if (shortcuts == null) Modifier else Modifier.onPreviewKeyEvent {
+            val event = it.nativeKeyEvent
+            if (event.keyCode != android.view.KeyEvent.KEYCODE_MENU) false else {
+                if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled) {
+                    if (multiple) apply(selected) else focus.requestFocus()
+                }
+                true
+            }
+        }
+        Surface(remote.widthIn(max = 840.dp).fillMaxWidth().fillMaxHeight(.97f).imePadding().padding(horizontal = 7.dp),
             color = Panel, shape = RoundedCornerShape(22.dp)) {
             BoxWithConstraints {
                 val compact = maxHeight < 460.dp
@@ -155,10 +177,13 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
                     if (!compact) Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Channel groups", modifier = Modifier.weight(1f), fontSize = 21.sp,
                             fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (shortcuts != null) {
+                            Icon(Icons.Outlined.Menu, "Menu", Modifier.size(16.dp), tint = Mint)
+                            Text(if (multiple) "  Apply selection" else "  Jump to search", color = Mint, fontSize = 13.sp)
+                        }
                         SmallIcon(Icons.Outlined.Close, "Close groups", action = close)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val focus = remember { FocusRequester() }
                         if (BuildConfig.IS_FIRE_TV) LaunchedEffect(Unit) { focus.requestFocus() }
                         LibraryTextField(query, { query = it }, Modifier.weight(1f).focusRequester(focus),
                             leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(20.dp)) },
@@ -214,7 +239,13 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
                             item(span = { GridItemSpan(maxLineSpan) }) { GroupHeading("Provider groups") }
                         }
                         items(matches, key = { "category:$it" }) { group ->
-                            GroupOption(group, group in selected, multiple = multiple) {
+                            val badge = when {
+                                shortcuts == null || multiple -> null
+                                group in shortcuts.pinned -> Icons.Outlined.PushPin
+                                group in shortcuts.recent -> Icons.Outlined.History
+                                else -> null
+                            }
+                            GroupOption(group, group in selected, icon = badge, multiple = multiple) {
                                 if (!multiple) apply(setOf(group))
                                 else selected = if (group in selected) selected - group else selected + group
                             }

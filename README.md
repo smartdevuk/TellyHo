@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="#get-started">Get started</a> &nbsp; · &nbsp;
+  <a href="#fire-tv-preview">Fire TV preview</a> &nbsp; · &nbsp;
   <a href="../../releases/latest">Release notes &amp; checksums</a> &nbsp; · &nbsp;
   <a href="#quick-help">Quick help</a> &nbsp; · &nbsp;
   <a href="#build-it-yourself">Build from source</a>
@@ -61,6 +62,19 @@ Connect Plex alongside your TV provider. A matching title gets one poster with a
 
 On supported phones, press Home during playback for picture-in-picture.
 
+## Fire TV preview
+
+[**Download the Fire TV 0.11.2 preview**](../../releases/download/v0.11.2-firetv/Telly-Ho-Fire-TV.apk) · [Release notes and checksums](../../releases/tag/v0.11.2-firetv)
+
+Press **Menu** on any guide row to open Quick filters. Press **Select** to toggle Favourites, or **Right → Select** for Catch-up only. Switch back and the guide remembers your place. If you haven’t saved any favourites yet, the guide starts on All channels.
+
+<p align="center">
+  <a href="artwork/fire-tv-guide-tools.png"><img src="artwork/fire-tv-guide-tools.png" width="49%" alt="Fire TV Quick filters over the guide with Favourites highlighted and Catch-up only beside it"></a>
+  <a href="artwork/fire-tv-favourites.png"><img src="artwork/fire-tv-favourites.png" width="49%" alt="Fire TV favourites editor with pinned groups, channel search, FHD and catch-up filters"></a>
+</p>
+
+The preview is a manual install for Android-based Fire TV devices running Fire OS 6 or later. The download buttons at the top of this page and in-app update checks use the stable release.
+
 <details>
 <summary><strong>Fire TV remote shortcuts</strong></summary>
 
@@ -73,9 +87,12 @@ With live TV full screen and the controls hidden, press **Right** to swap betwee
 | Right | Previous channel | Next programme |
 | Select | Recent channels | Preview a live channel. Select it again for full screen. |
 | Hold Select | Quick actions | Toggle a favourite on a channel name or see options on a programme. |
-| Menu | Quick actions | Guide tools, including dates, search and filters |
+| Menu | Quick actions | Quick filters, including favourites, catch-up, groups, search and dates |
 | Back | Close the overlay or open the guide | Close a panel or show navigation. Hold to return to the video. |
 | Rewind / Fast Forward | Page through the channel browser when open | Move a page up / down |
+
+* **Build a list** with **Menu → Set up favourites**. Search by group or channel, narrow the list to FHD and catch-up, then press Select on each channel you want. Back saves and closes. Play/Pause saves and opens the favourites guide.
+* **Find groups** with **Menu → Channel groups**. Hold Select on a group to pin it. Rewind and Fast Forward page through groups. Hold either to jump to the top or bottom. Press Menu in the list to search or combine groups.
 
 Under **Settings → Remote control**, choose **Classic** for the previous layout or customise the shortcuts, scrolling speed and recent channels.
 

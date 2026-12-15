@@ -22,6 +22,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -155,22 +157,67 @@ fun length(milliseconds: Long): String { val seconds = milliseconds.coerceAtLeas
         if (providers.size > 1) item { Picker("All providers", providers.find { it.id == state.filters.source }?.name.orEmpty(), providers.map { it.name }) { source -> filter { it.copy(source = providers.find { it.name == source }?.id.orEmpty()) } } }
     }
 }
-@Composable fun MediaLibraryScreen(state: LibraryState, filter: ((Filters) -> Filters) -> Unit, details: (Channel) -> Unit, more: () -> Unit) {
+// Keep only the catalogue position while the TV player replaces the grid. The grid itself can be disposed.
+internal class FireTvPosterReturn {
+    data class Position(val id: String, val group: String, val first: Int, val offset: Int) {
+        fun matches(item: Channel): Boolean = item.id == id || item.groupId == group
+    }
+    private var opened: Position? = null
+    var pending: Position? = null
+        private set
+    fun opened(item: Channel, first: Int, offset: Int) {
+        opened = Position(item.id, item.groupId, first, offset)
+    }
+    fun startPlayback() { pending = opened }
+    fun consumed() { pending = null }
+}
+
+@Composable internal fun MediaLibraryScreen(state: LibraryState, filter: ((Filters) -> Filters) -> Unit,
+                                            details: (Channel) -> Unit, more: () -> Unit, tvPosters: FireTvPosterReturn? = null) {
     Column {
         PageHeading(if (state.section == Section.Movies) "Films" else "Series")
         LibraryFilters(state, filter)
         if (state.items.isEmpty()) QuietEmpty("Nothing here yet.", "Try another group or refresh your provider.")
-        else TitleGrid(state.items, state.sources, state.filters, details, more, Modifier.weight(1f))
+        else TitleGrid(state.items, state.sources, state.filters, details, more, Modifier.weight(1f), tvPosters)
     }
 }
 
 @Composable internal fun TitleGrid(titles: List<Channel>, sources: List<Source>, filters: Filters, details: (Channel) -> Unit,
-                                   more: () -> Unit, modifier: Modifier = Modifier) {
-    val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-    LaunchedEffect(filters.copy(limit = 0)) { grid.scrollToItem(0) }
+                                   more: () -> Unit, modifier: Modifier = Modifier, tvPosters: FireTvPosterReturn? = null) {
+    val query = filters.copy(limit = 0)
+    val restore = remember(query, tvPosters) { tvPosters?.pending }
+    val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState(restore?.first ?: 0, restore?.offset ?: 0)
+    var restoreId by remember(query) { mutableStateOf<String?>(null) }
+    LaunchedEffect(query) {
+        if (restore == null) {
+            grid.scrollToItem(0)
+        } else {
+            tvPosters?.consumed()
+            val index = titles.indexOfFirst(restore::matches)
+            if (index >= 0) {
+                // A provider refresh or a change of layout can move the selected title to another row.
+                withFrameNanos { }
+                if (grid.layoutInfo.visibleItemsInfo.none { it.index == index }) grid.scrollToItem(index)
+                restoreId = titles[index].id
+            }
+        }
+    }
     LazyVerticalGrid(columns = GridCells.Adaptive(100.dp), state = grid, horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp), contentPadding = PaddingValues(bottom = 24.dp), modifier = modifier) {
-        items(titles, key = { it.id }) { item -> PosterCard(item, sources, Modifier.fillMaxWidth(), details) }
+        items(titles, key = { it.id }) { item ->
+            val target = if (tvPosters != null && item.id == restoreId) {
+                val focus = remember { FocusRequester() }
+                LaunchedEffect(focus) {
+                    focus.requestFocus()
+                    restoreId = null
+                }
+                Modifier.focusRequester(focus)
+            } else Modifier
+            PosterCard(item, sources, Modifier.fillMaxWidth().then(target)) {
+                tvPosters?.opened(it, grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset)
+                details(it)
+            }
+        }
         if (titles.size >= filters.limit && filters.limit < 10_000) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
             OutlinedButton(onClick = more, modifier = Modifier.fillMaxWidth().fireTvFocus()) { Text("Load more") }
         }

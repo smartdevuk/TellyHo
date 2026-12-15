@@ -1,6 +1,7 @@
 package app.tellyho.player
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -153,6 +154,9 @@ import kotlinx.coroutines.delay
         else if (state.error.isNotBlank()) playback.retry()
     }
     val dialog = trackType != 0 || chooseVersion || showErrorDetails || showSlowDetails
+    val errorBack = if (remoteVideo && state.error.isNotBlank() && !panelOpen && !recentOpen && !dialog)
+        LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher else null
+    var errorBackStart by remember(errorBack, playing.item.id) { mutableStateOf<Long?>(null) }
     BackHandler(enabled = remoteVideo && !panelOpen && !recentOpen && !dialog &&
         (controls && state.error.isBlank() || playerRemote.preview != null)) { hidePanel() }
     LaunchedEffect(playerRemote, playerRemote.notice) {
@@ -206,6 +210,18 @@ import kotlinx.coroutines.delay
         .onPreviewKeyEvent { key ->
             val event = key.nativeKeyEvent
             if (event.action == KeyEvent.ACTION_DOWN) remoteInteraction++
+            // Otherwise Compose can move focus from Retry to the video surface and swallow Back.
+            if (event.keyCode == KeyEvent.KEYCODE_BACK && errorBack != null) {
+                // Holding Back in the guide can create this overlay between key down and key up.
+                // Only dispatch a Back gesture that actually began on this playback error.
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) errorBackStart = event.downTime
+                if (event.downTime != errorBackStart) return@onPreviewKeyEvent false
+                if (event.isCanceled || event.action == KeyEvent.ACTION_UP) {
+                    errorBackStart = null
+                    if (!event.isCanceled) errorBack.onBackPressed()
+                }
+                return@onPreviewKeyEvent true
+            }
             if (event.keyCode == KeyEvent.KEYCODE_MENU && playing.item.type == "live" &&
                 playing.programme != null && playing.offlineId == null && !dialog && !recentOpen) {
                 if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) showGuide()

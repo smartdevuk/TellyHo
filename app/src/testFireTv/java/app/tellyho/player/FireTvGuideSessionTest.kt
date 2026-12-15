@@ -40,7 +40,7 @@ class FireTvGuideSessionTest {
             compose.activity.playback.play(channels.first())
             compose.activity.playback.guide(true)
         }
-        compose.waitUntil(10000) { library.state.value.items.size == 6 && compose.activity.playback.state.value.error.isNotBlank() }
+        compose.waitUntil(10000) { library.state.value.items.size == 8 && compose.activity.playback.state.value.error.isNotBlank() }
         compose.onNodeWithContentDescription("Channel 3 FHD").performSemanticsAction(SemanticsActions.RequestFocus)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithText("Programme 3").assertIsFocused()
@@ -55,6 +55,55 @@ class FireTvGuideSessionTest {
             assertSame(player, findPlayer(compose.activity.window.decorView))
             assertEquals("channel-1", compose.activity.playback.state.value.playing?.item?.id)
         }
+    }
+
+    @Test fun changingHeartsInAllChannelsLeavesTheOtherRowsAndSchedulesInPlace() {
+        compose.runOnIdle { seedGuide(compose.activity) }
+        compose.waitUntil(10000) { library.state.value.items.size == 8 }
+        val before = library.state.value
+        compose.onNodeWithContentDescription("Channel 4 FHD").performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.runOnIdle { library.favourite(before.items[3]) }
+        compose.waitUntil(10000) { library.state.value.items[3].favourite }
+        assertEquals("channel-4", library.state.value.favourites.single().itemId)
+        assertSame(before.items[4], library.state.value.items[4])
+        assertSame(before.programmes, library.state.value.programmes)
+        compose.onNodeWithContentDescription("Channel 4 FHD").assertIsFocused()
+        compose.runOnIdle { library.favourite(before.items[3]) }
+        compose.waitUntil(10000) { library.state.value.favourites.isEmpty() }
+        assertFalse(library.state.value.items[3].favourite)
+        compose.onNodeWithContentDescription("Channel 4 FHD").assertIsFocused()
+    }
+
+    @Test fun removingTheLastFavouriteReturnsToAllChannelsAndClearsTheOldGroup() {
+        compose.runOnIdle {
+            val channels = seedGuide(compose.activity)
+            library.repository.store.toggleFavourite(channels.last())
+            library.filter { it.copy(favourites = true, category = "Sports") }
+        }
+        compose.waitUntil(10000) { library.state.value.items.singleOrNull()?.id == "channel-8" }
+        compose.runOnIdle { library.favourite(library.state.value.items.single()) }
+        compose.waitUntil(10000) { library.state.value.items.size == 8 }
+        assertFalse(library.guideDefaults().favourites)
+        assertTrue(library.guideDefaults().selectedGroups.isEmpty())
+        assertTrue(library.state.value.favourites.isEmpty())
+        compose.onNodeWithContentDescription("Channel 8 FHD").assertIsFocused()
+    }
+
+    @Test fun minuteTickKeepsChannelObjectsWhileRefreshingTheVisibleListings() {
+        compose.runOnIdle { seedGuide(compose.activity) }
+        compose.waitUntil(10000) { library.state.value.items.size == 8 }
+        val before = library.state.value.items
+        compose.runOnIdle {
+            library.repository.store.writableDatabase.execSQL("UPDATE programmes SET title='Updated programme' WHERE sourceId='fixture'")
+            library.refreshClock()
+        }
+        compose.waitUntil(10000) { library.state.value.programmes.values.any { it.firstOrNull()?.title == "Updated programme" } }
+        assertSame(before, library.state.value.items)
+        compose.runOnIdle {
+            library.repository.store.writableDatabase.execSQL("UPDATE items SET name='Renamed' WHERE id='channel-1'")
+            library.repository.changed()
+        }
+        compose.waitUntil(10000) { library.state.value.items.firstOrNull()?.name == "Renamed" }
     }
 
     @Test fun pagesAppendOnceAndADeepJumpUsesTheBrowserGroup() {
@@ -73,6 +122,11 @@ class FireTvGuideSessionTest {
         compose.runOnIdle { library.more() }
         compose.waitUntil(10000) { library.state.value.guideEnd }
         assertEquals((1..250).map { "id-$it" }, library.state.value.items.map { it.id })
+        compose.runOnIdle { library.filter { it.copy(catchup = true) } }
+        compose.waitUntil(10000) { library.state.value.items.isEmpty() && library.state.value.displayedGuideFilters?.catchup == true }
+        compose.runOnIdle { library.filter { it.copy(catchup = false) } }
+        compose.waitUntil(10000) { library.state.value.items.size == 250 }
+        assertEquals("id-245", library.state.value.items[244].id)
         compose.runOnIdle { library.openTvGuide(Filters(favourites = false, category = "News"), 5) }
         compose.waitUntil(10000) { library.state.value.items.size == 7 }
         assertEquals((251..257).map { "id-$it" }, library.state.value.items.map { it.id })

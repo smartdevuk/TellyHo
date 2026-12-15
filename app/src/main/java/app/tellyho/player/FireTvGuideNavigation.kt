@@ -20,23 +20,64 @@ internal data class GuidePosition(val channelId: String, val time: Long?, val pr
 
 // Lives above the two layouts. Keep data here, never a focus requester from the previous tree.
 class FireTvGuideSession {
+    private data class Cursor(val position: GuidePosition, val row: Int, val timeline: Long?)
+    private val saved = linkedMapOf<Filters, Cursor>()
+    private var current: Filters? = null
+    private var requestedChannel: GuidePosition? = null
     internal var position: GuidePosition? = null
     internal var row = 0
     internal var timeline: Long? = null
     internal var inRail by mutableStateOf(false)
     internal var request by mutableIntStateOf(0)
     internal var tools by mutableStateOf(false)
+    internal var inTimeline by mutableStateOf(false)
+        private set
     var highlighted by mutableStateOf<Pair<Channel, Programme?>?>(null)
         internal set
 
     fun openTools() { tools = true }
+    internal fun rememberPosition(position: GuidePosition) {
+        this.position = position
+        inTimeline = position.time != null
+        if (position.time != null) timeline = position.time
+    }
+    internal fun enter(filters: Filters, channels: List<Channel>) {
+        val key = filters.copy(limit = 0)
+        val requested = requestedChannel
+        if (key == current && requested == null) return
+        val old = position
+        current?.let { previous ->
+            if (old != null && previous.search.isBlank()) {
+                saved.remove(previous)
+                saved[previous] = Cursor(old, row, timeline)
+                if (saved.size > 32) saved.remove(saved.keys.first())
+            }
+        }
+        current = key
+        requestedChannel = null
+        val stored = saved[key]
+        when {
+            requested != null -> {
+                rememberPosition(requested)
+                row = 0
+                timeline = requested.time
+            }
+            stored != null -> {
+                rememberPosition(stored.position)
+                row = stored.row
+                timeline = stored.timeline
+            }
+            old != null && channels.none { it.id == old.channelId } -> {
+                row = 0
+                rememberPosition(GuidePosition(channels.first().id, old.time))
+            }
+        }
+    }
     fun focusGrid() { inRail = false; request++ }
     fun focusRail() { inRail = true; tools = false; request++ }
-    fun focusChannel(id: String) {
+    fun focusChannel(id: String, time: Long? = null) {
         tools = false
-        position = GuidePosition(id, null)
-        row = 0
-        timeline = null
+        requestedChannel = GuidePosition(id, time, time)
         highlighted = null
         focusGrid()
     }
@@ -49,6 +90,7 @@ internal class FireTvGuideNavigation(private val scope: CoroutineScope, private 
     private var focused by mutableStateOf<GuidePosition?>(null)
     val position get() = pending ?: focused ?: session.position
     private var owner: FocusRequester? = null
+    private var lastRow = session.row
     private var pageBoundary: GuidePosition? = null
     private var pageStep = 1
     private var lastRepeat = 0L
@@ -62,6 +104,21 @@ internal class FireTvGuideNavigation(private val scope: CoroutineScope, private 
 
     fun parkFocus() = parking.requestFocus()
 
+    // Most D-pad presses hit the same row or a neighbour. Keep this constant-time even as
+    // the guide grows, without allocating another map of the provider's whole channel list.
+    fun rowOf(channels: List<Channel>, channelId: String?): Int {
+        if (channelId == null) return -1
+        val index = when (channelId) {
+            channels.getOrNull(lastRow)?.id -> lastRow
+            channels.getOrNull(lastRow + 1)?.id -> lastRow + 1
+            channels.getOrNull(lastRow - 1)?.id -> lastRow - 1
+            channels.getOrNull(session.row)?.id -> session.row
+            else -> channels.indexOfFirst { it.id == channelId }
+        }
+        if (index >= 0) lastRow = index
+        return index
+    }
+
     fun parkingTarget(): Modifier = Modifier.focusRequester(parking).focusProperties { canFocus = pending != null }.focusable()
 
     fun resolve(programmes: List<Programme>, position: GuidePosition): Programme? {
@@ -70,16 +127,26 @@ internal class FireTvGuideNavigation(private val scope: CoroutineScope, private 
             ?: programmes.firstOrNull { it.current(time) }
     }
 
-    fun restore(channels: List<Channel>, playingId: String?, start: Long, end: Long) {
+    private fun cancelKeys() {
         clearLeft()
         cancelSelection()
         pageBoundary = null
+    }
+
+    fun suspendFocus() {
+        cancelKeys()
+        pending?.let(session::rememberPosition)
+        pending = null
+    }
+
+    fun restore(channels: List<Channel>, playingId: String?, start: Long, end: Long) {
+        cancelKeys()
         if (session.inRail || channels.isEmpty()) {
             pending = null
             return
         }
         val previous = session.position
-        val channel = channels.find { it.id == (previous?.channelId ?: playingId) }
+        val channel = channels.getOrNull(rowOf(channels, previous?.channelId ?: playingId))
             ?: channels[session.row.coerceIn(channels.indices)]
         val time = previous?.time?.takeIf { it in start until end }
         session.timeline = session.timeline?.takeIf { it in start until end }
@@ -89,7 +156,7 @@ internal class FireTvGuideNavigation(private val scope: CoroutineScope, private 
     fun channelsChanged(channels: List<Channel>, reachedEnd: Boolean, failed: Boolean) {
         if (failed) pageBoundary = null
         val cursor = position ?: return
-        val index = channels.indexOfFirst { it.id == cursor.channelId }
+        val index = rowOf(channels, cursor.channelId)
         if (index < 0) {
             pageBoundary = null
             if (channels.isNotEmpty() && !session.inRail) {
@@ -124,7 +191,7 @@ internal class FireTvGuideNavigation(private val scope: CoroutineScope, private 
         if (event.key == Key.DirectionLeft) return left(event, position) {
             if (position.time == null) groups()
             else {
-                val channel = channels.find { it.id == position.channelId } ?: return@left
+                val channel = channels.getOrNull(rowOf(channels, position.channelId)) ?: return@left
                 val programmes = schedule(channel)
                 val at = resolve(programmes, position)?.start ?: position.time
                 programmes.lastOrNull { it.start < at }?.let {
@@ -134,7 +201,7 @@ internal class FireTvGuideNavigation(private val scope: CoroutineScope, private 
         }
         if (event.type != KeyEventType.KeyDown || native.isCanceled) return true
         clearLeft()
-        val row = channels.indexOfFirst { it.id == position.channelId }
+        val row = rowOf(channels, position.channelId)
         val channel = channels.getOrNull(row) ?: return true
         if (direction != 0) {
             val interval = if (native.eventTime - native.downTime > 1800L) speed.repeatMillis / 2 else speed.repeatMillis
@@ -152,6 +219,7 @@ internal class FireTvGuideNavigation(private val scope: CoroutineScope, private 
                 }
             } else if (adjacent != row) {
                 pageBoundary = null
+                lastRow = adjacent
                 pending = GuidePosition(channels[adjacent].id, position.time)
             }
         } else {
@@ -181,7 +249,7 @@ internal class FireTvGuideNavigation(private val scope: CoroutineScope, private 
                        choose: (Channel, Programme?, Boolean, Boolean) -> Unit): Boolean {
         val at = focused
         if (pending != null || at == null || event.isCanceled) { cancelSelection(); return true }
-        val channel = channels.firstOrNull { it.id == at.channelId } ?: return true
+        val channel = channels.getOrNull(rowOf(channels, at.channelId)) ?: return true
         val programme = if (at.time != null) resolve(schedule(channel), at) else null
         val timeout = ViewConfiguration.getLongPressTimeout().toLong()
         fun activate(held: Boolean) {
@@ -253,9 +321,7 @@ internal class FireTvGuideNavigation(private val scope: CoroutineScope, private 
             val destination = pending?.takeIf { it.channelId == channelId && (it.time != null) == timeline }
             val retained = focused?.takeIf { owner === focus }
             val time = if (timeline) destination?.time ?: retained?.time ?: slot?.time ?: programme?.start else null
-            focused = GuidePosition(channelId, time, programme?.start)
-            session.position = focused
-            if (time != null) session.timeline = time
+            focused = GuidePosition(channelId, time, programme?.start).also(session::rememberPosition)
             session.inRail = false
             owner = focus
             // Focus can also enter an ordinary tile from the toolbar or an accessibility service.
@@ -264,8 +330,7 @@ internal class FireTvGuideNavigation(private val scope: CoroutineScope, private 
         if (slot != null) SideEffect {
             if (owner === focus && pending == null) {
                 if (selected != null && selected?.second != programme) cancelSelection()
-                focused = slot.copy(programmeStart = programme?.start)
-                session.position = focused
+                focused = slot.copy(programmeStart = programme?.start).also(session::rememberPosition)
             }
         }
         if (requested != null) LaunchedEffect(requested) {

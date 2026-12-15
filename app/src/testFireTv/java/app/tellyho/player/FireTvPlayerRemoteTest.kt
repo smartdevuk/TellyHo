@@ -5,6 +5,7 @@ import android.view.ViewConfiguration
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -182,6 +183,84 @@ class FireTvPlayerRemoteTest {
         assertNull(playback.state.value.playing)
     }
 
+    private fun hold(code: Int) {
+        val down = SystemClock.uptimeMillis()
+        val elapsed = ViewConfiguration.getLongPressTimeout().toLong() + 50
+        compose.runOnIdle {
+            val view = compose.activity.window.decorView
+            view.dispatchKeyEvent(dpadEvent(code, KeyEvent.ACTION_DOWN, down))
+            view.dispatchKeyEvent(dpadEvent(code, KeyEvent.ACTION_UP, down, elapsed))
+        }
+    }
+
+    @Test fun pagesAndHeldKeysReachTheEdgesWithoutOpeningAStreamAndRightKeepsTheExactTarget() {
+        val lineup = List(13_052) { index -> current.copy(id = "id$index", name = "Channel $index") }
+        var chosen: Channel? = null
+        show(data = FireTvPlayerData(channels = lineup, openGuideAt = { chosen = it }))
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        val browser = compose.onNodeWithContentDescription("Channel browser")
+        browser.assert(hasStateDescription("Channel 0"))
+        val pageSize = compose.onAllNodesWithText("Channel ", substring = true).fetchSemanticsNodes().size
+        assertTrue(pageSize > 1)
+        press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+        browser.assert(hasStateDescription(lineup[pageSize].name))
+        hold(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+        browser.assert(hasStateDescription(lineup.last().name))
+        compose.onNodeWithText(lineup.last().name).assertIsDisplayed()
+        hold(KeyEvent.KEYCODE_MEDIA_REWIND)
+        browser.assert(hasStateDescription(lineup.first().name))
+        hold(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals(lineup.last().id, chosen?.id)
+        assertNull(playback.state.value.playing)
+    }
+
+    @Test fun groupPinPreservesHighlightAndReordersOnlyWhenReturning() {
+        val names = List(232) { "Group $it" }
+        var pinned by mutableStateOf(emptySet<String>())
+        val anchors = mutableMapOf<String, String>()
+        compose.setContent { TellyHoTheme {
+            val data = FireTvPlayerData(channels = listOf(current), groups = pinned.toList() + (names - pinned),
+                selectedGroup = names[116], pinnedGroups = pinned, pinnableGroups = names.toSet(),
+                togglePin = { pinned = pinned + it }, loadGroup = { fail("Unexpected group change") })
+            FireTvChannelBrowser(current.id, data, anchors, { fail("Unexpected tune") }, { fail("Unexpected guide") }, {})
+        } }
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        val groups = compose.onNodeWithContentDescription("Channel groups")
+        groups.assert(hasStateDescription(names[116]))
+        compose.onNodeWithText("Hold Select to pin group").assertIsDisplayed()
+        hold(KeyEvent.KEYCODE_DPAD_CENTER)
+        groups.assert(hasStateDescription(names[116]))
+        compose.onNodeWithText("Hold Select to unpin group").assertIsDisplayed()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        groups.assert(hasStateDescription(names[115]))
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        groups.assert(hasStateDescription(names.first()))
+        back()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        groups.assert(hasStateDescription(names[116]))
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        groups.assert(hasStateDescription(names.first()))
+    }
+
+    @Test fun removingAFavouriteLeavesTheNearestChannelFocused() {
+        val list = List(35) { current.copy(id = "station$it", name = "Station $it") }
+        var items by mutableStateOf(list)
+        val anchors = mutableMapOf<String, String>()
+        compose.setContent { TellyHoTheme {
+            val data = FireTvPlayerData(channels = items, selectedGroup = "Favourites",
+                favouriteIds = items.mapTo(hashSetOf()) { it.id }, favourite = { removed -> items = items - removed })
+            FireTvChannelBrowser(list[20].id, data, anchors, { fail("Unexpected tune") }, { fail("Unexpected guide") }, {})
+        } }
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        val browser = compose.onNodeWithContentDescription("Channel browser")
+        browser.assert(hasStateDescription(list[21].name))
+        compose.onNodeWithText("Hold Select to remove favourite").assertIsDisplayed()
+        hold(KeyEvent.KEYCODE_DPAD_CENTER)
+        browser.assertIsFocused().assert(hasStateDescription(list[22].name))
+        assertEquals(34, items.size)
+    }
+
     @Test fun classicSelectShowsPlaybackControlsAndASecondSelectOpensTheGuide() {
         showClassic()
         compose.onNodeWithContentDescription("Pause").assertDoesNotExist()
@@ -246,7 +325,7 @@ class FireTvGuideRemoteTest {
             val channels = seedGuide(compose.activity)
             compose.activity.playback.play(channels.first())
         }
-        compose.waitUntil(10000) { compose.activity.library.state.value.items.size == 6 && compose.activity.playback.state.value.error.isNotBlank() }
+        compose.waitUntil(10000) { compose.activity.library.state.value.items.size == 8 && compose.activity.playback.state.value.error.isNotBlank() }
         compose.onNodeWithText("Retry").assertIsFocused()
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithContentDescription("Channel 1 FHD").assertIsFocused()

@@ -136,7 +136,7 @@ internal fun programmeTime(programme: Programme): String {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (list) "My list" else "Discover", fontSize = 26.sp, letterSpacing = (-.6).sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                FilledTonalButton(onClick = { navigate(if (list) Section.Discover else Section.MyList) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fireTvFocus()) {
+                if (!BuildConfig.IS_FIRE_TV) FilledTonalButton(onClick = { navigate(if (list) Section.Discover else Section.MyList) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fireTvFocus()) {
                     Icon(if (list) Icons.Outlined.Explore else Icons.Outlined.BookmarkBorder, null, Modifier.size(19.dp))
                     Spacer(Modifier.width(5.dp))
                     Text(if (list) "Discover" else "My list")

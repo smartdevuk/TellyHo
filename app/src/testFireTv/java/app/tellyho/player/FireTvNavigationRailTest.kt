@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import org.junit.After
+import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,6 +22,7 @@ class FireTvNavigationRailTest {
 
     @After fun clearGuide() {
         compose.runOnIdle {
+            compose.activity.playback.stop()
             compose.activity.library.repository.store.deleteSource("fixture")
             resetGuidePreferences(compose.activity)
         }
@@ -31,6 +33,139 @@ class FireTvNavigationRailTest {
         val view = compose.activity.window.decorView
         view.dispatchKeyEvent(dpadEvent(code, KeyEvent.ACTION_DOWN, downTime))
         view.dispatchKeyEvent(dpadEvent(code, KeyEvent.ACTION_UP, downTime, 10))
+    }
+
+    private fun waitForSection(section: Section, ready: (LibraryState) -> Boolean = { true }) {
+        val activity = compose.activity
+        try {
+            compose.waitUntil(10000) {
+                compose.waitForIdle()
+                val state = activity.library.state.value
+                state.section == section && !state.loading && ready(state)
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            val state = activity.library.state.value
+            throw AssertionError("Expected $section, got ${state.section} with ${state.items.size} items, loading=${state.loading}", timeout)
+        }
+    }
+
+    @Test fun rightEntersTheHighlightedSectionAndOnlyLeavingTheGuideReleasesTheStream() {
+        val activity = compose.activity
+        compose.runOnIdle {
+            val channels = seedGuide(activity)
+            activity.playback.play(channels.first())
+            activity.playback.guide(true)
+        }
+        waitForSection(Section.Guide) { it.items.size == 8 && activity.playback.state.value.error.isNotEmpty() }
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithContentDescription("TV guide").assertIsFocused()
+        compose.onNodeWithContentDescription("Discover").assertDoesNotExist()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithContentDescription("Live TV").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithContentDescription("Films").assertIsFocused()
+        compose.runOnIdle {
+            assertEquals(Section.Guide, activity.library.state.value.section)
+            assertNotNull(findPlayer(activity.window.decorView))
+            assertEquals("channel-1", activity.playback.state.value.playing?.item?.id)
+        }
+
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        waitForSection(Section.Movies)
+        compose.onNodeWithText("Search films").assertIsFocused().assert(hasSetTextAction().not())
+        compose.runOnIdle {
+            assertNull(activity.playback.state.value.playing)
+            assertNull(findPlayer(activity.window.decorView))
+        }
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithContentDescription("Films").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithContentDescription("Series").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitForSection(Section.Series)
+        compose.onNodeWithText("Search series").assertIsFocused().assert(hasSetTextAction().not())
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithContentDescription("Series").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithContentDescription("My List").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitForSection(Section.MyList)
+        compose.onNodeWithText("Browse films").assertIsFocused()
+        compose.onNodeWithText("Discover").assertDoesNotExist()
+    }
+
+    @Test fun leavingFullScreenOnDemandPlaybackDoesNotLeaveAPlayerInTheCatalogue() {
+        val activity = compose.activity
+        compose.runOnIdle {
+            activity.library.navigate(Section.Series)
+            activity.playback.play(Channel(id = "fixture-episode", sourceId = "offline", key = "0", type = "episode", name = "Pilot"))
+        }
+        waitForSection(Section.Series) { activity.playback.state.value.error.isNotBlank() }
+        compose.onNodeWithText("Retry").assertIsFocused()
+        compose.runOnIdle {
+            assertTrue(activity.playback.state.value.fullscreen)
+            assertNotNull(findPlayer(activity.window.decorView))
+        }
+        press(KeyEvent.KEYCODE_BACK)
+        compose.runOnIdle {
+            assertEquals(Section.Series, activity.library.state.value.section)
+            assertFalse(activity.playback.state.value.fullscreen)
+            assertNull(activity.playback.state.value.playing)
+            assertNull(findPlayer(activity.window.decorView))
+        }
+        compose.onNodeWithContentDescription("Series").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("Search series").assertIsFocused()
+    }
+
+    @Test fun backFromAFilmRestoresItsPosterAndScrollPosition() {
+        val activity = compose.activity
+        compose.runOnIdle {
+            val store = activity.library.repository.store
+            store.writableDatabase.execSQL("INSERT INTO sources(id,name,type,connection) VALUES('fixture','Local films','xtream','unavailable-test-connection')")
+            store.stage((1..60).map {
+                Channel(id = "film-$it", sourceId = "fixture", key = "$it", type = "movie", added = 100L - it,
+                    name = "Local film " + it.toString().padStart(2, '0'), imdbRating = 80)
+            })
+            store.commitCatalogue("fixture", setOf("movie"))
+            activity.library.navigate(Section.Movies)
+        }
+        waitForSection(Section.Movies) { it.items.size == 60 }
+        compose.onNodeWithContentDescription("Films").performSemanticsAction(SemanticsActions.RequestFocus)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("Search films").assertIsFocused()
+        val grid = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and hasAnyDescendant(hasText("Local film 01"))
+        compose.onNode(grid).performScrollToIndex(32)
+        val poster = compose.onNodeWithText("Local film 33")
+        poster.performSemanticsAction(SemanticsActions.RequestFocus)
+        val top = poster.assertIsFocused().fetchSemanticsNode().boundsInRoot.top
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithText("Play").performClick()
+        waitForSection(Section.Movies) { activity.playback.state.value.error.isNotBlank() }
+        compose.onNodeWithText("Retry").assertIsFocused()
+        compose.onNodeWithText("Search films").assertDoesNotExist()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.runOnIdle {
+            assertNull(activity.playback.state.value.playing)
+            assertNull(findPlayer(activity.window.decorView))
+        }
+        assertEquals(top, poster.assertIsFocused().fetchSemanticsNode().boundsInRoot.top, 2f)
+    }
+
+    @Test fun menuOnTheGuideRailOpensFiltersAndBackRestoresTheSelectedProgramme() {
+        val activity = compose.activity
+        compose.runOnIdle { seedGuide(activity) }
+        waitForSection(Section.Guide) { it.items.size == 8 }
+        compose.onNodeWithContentDescription("Channel 5 FHD").performSemanticsAction(SemanticsActions.RequestFocus)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("Programme 5").assertIsFocused()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithContentDescription("TV guide").assertIsFocused()
+        press(KeyEvent.KEYCODE_MENU)
+        compose.onNodeWithContentDescription("Quick filters").assertIsFocused()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithText("Programme 5").assertIsFocused()
+        compose.runOnIdle { assertNull(activity.playback.state.value.playing) }
     }
 
     @Test fun reopeningThePlayerGuideKeepsTheGroupBehindTheFavouritesToggle() {
@@ -60,7 +195,7 @@ class FireTvNavigationRailTest {
         waitFor("channel-1")
         compose.onNodeWithText("Favourites").assertIsSelected().performClick()
         waitFor("channel-7", "channel-8")
-        org.junit.Assert.assertTrue(library.state.value.filters.catchup)
+        assertTrue(library.state.value.filters.catchup)
     }
 
     @Test fun holdingLeftStopsAtTheChannelThenNewPressesEnterGroupsAndTheMainMenu() {

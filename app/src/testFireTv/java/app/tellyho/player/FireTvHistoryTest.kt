@@ -81,6 +81,28 @@ class FireTvHistoryTest {
         assertEquals("ch3", store.tvHistory(listOf("ch3", "ch2"), store.recent(), "failed").first().id)
     }
 
+    @Test fun anEmptyFavouriteListOpensAllChannelsAndProviderGroupsFollowPinAndHistoryOrder() {
+        val lineup = store.tvLineup(Filters())
+        assertEquals("All channels", lineup.selected)
+        assertEquals(rows.map { it.id }, lineup.channels.map { it.id })
+        val shortcuts = FireTvGroups.load(context.getSharedPreferences("history-browser", Context.MODE_PRIVATE), "test")
+            .toggle("Sport").visit("Local")
+        assertEquals(listOf("All channels", "Sport", "Local"), lineup.orderedGroups(shortcuts, hasFavourites = false))
+        assertEquals(listOf("Favourites", "All channels", "Sport", "Local"), lineup.orderedGroups(shortcuts, hasFavourites = true))
+        val favourites = lineup.groups.getValue("Favourites")
+        store.toggleFavourite(rows[5])
+        assertEquals(listOf(rows[5].id), store.tvLineup(favourites).channels.map { it.id })
+    }
+
+    @Test fun completedGuideIsReusedOnlyForMatchingUnfilteredRows() {
+        val all = Filters(favourites = false)
+        val guide = LibraryState(section = Section.Guide, loading = false, guideEnd = true,
+            displayedGuideFilters = all.copy(limit = 0), items = rows)
+        assertSame(rows, store.tvLineup(all, guide).channels)
+        assertNotSame(rows, store.tvLineup(all, guide.copy(guideEnd = false)).channels)
+        assertEquals(rows.take(4).map { it.id }, store.tvLineup(all.copy(category = "Local"), guide).channels.map { it.id })
+    }
+
     @Test fun browserAndGuideUseTheSameGroupOrderingAndKeepEncryptedM3uData() {
         for (i in listOf(5, 1, 6, 3)) store.toggleFavourite(rows[i - 1])
         val favourites = store.tvLineup(Filters(favourites = true, catchup = true))

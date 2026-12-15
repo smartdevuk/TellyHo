@@ -39,7 +39,7 @@ import kotlinx.coroutines.withContext
 @Composable internal fun SettingsScreen(state: LibraryState, repository: LibraryRepository, edit: (Source?) -> Unit, refresh: (Source) -> Unit,
                               delete: (Source) -> Unit, reorder: (List<String>) -> Unit, removeFavourite: (String) -> Unit,
                               exportFavourites: () -> Unit, importFavourites: () -> Unit, appUpdates: AppUpdates? = null,
-                              viewModel: LibraryViewModel? = null, playbackTab: Boolean = false) {
+                              viewModel: LibraryViewModel? = null, playbackTab: Boolean = false, setupFavourites: (() -> Unit)? = null) {
     var tab by remember { mutableStateOf(if (BuildConfig.IS_FIRE_TV && playbackTab) "Playback & app" else "Providers") }
     var removing by remember { mutableStateOf<Source?>(null) }
     var showAudioLicences by remember { mutableStateOf(false) }
@@ -91,7 +91,8 @@ import kotlinx.coroutines.withContext
             }
             "Remote control" -> FireTvRemotePanel(repository.preferences)
             "Collections" -> if (viewModel != null) CollectionSettings(state.collections, viewModel)
-            "Favourites" -> FavouriteSettings(state.favourites, state.sources, reorder, removeFavourite, exportFavourites, importFavourites)
+            "Favourites" -> FavouriteSettings(state.favourites, state.sources, reorder, removeFavourite, exportFavourites, importFavourites,
+                setupFavourites.takeIf { BuildConfig.IS_FIRE_TV })
             else -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 if (appUpdates != null) {
                     AppUpdateSettings(appUpdates) { apk -> launchAppUpdate(context, apk) }
@@ -172,7 +173,7 @@ import kotlinx.coroutines.withContext
         Switch(checked, change, modifier = Modifier.fireTvFocus())
     }
 }
-@Composable private fun FavouriteSettings(saved: List<Favourite>, sources: List<Source>, reorder: (List<String>) -> Unit, remove: (String) -> Unit, export: () -> Unit, restore: () -> Unit) {
+@Composable private fun FavouriteSettings(saved: List<Favourite>, sources: List<Source>, reorder: (List<String>) -> Unit, remove: (String) -> Unit, export: () -> Unit, restore: () -> Unit, setup: (() -> Unit)?) {
     var items by remember(saved) { mutableStateOf(saved) }
     val rowPixels = with(LocalDensity.current) { 66.dp.toPx() }
     fun move(id: String, by: Int) {
@@ -182,10 +183,17 @@ import kotlinx.coroutines.withContext
         items = items.toMutableList().apply { add(target, removeAt(from)) }
     }
     Column {
-        Text("Your channels, your order", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Your channels, your order", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (setup != null) FilledTonalButton(onClick = setup, modifier = Modifier.fireTvFocus()) {
+                Icon(Icons.Outlined.FavoriteBorder, null, Modifier.size(17.dp))
+                Text("Set up favourites", modifier = Modifier.padding(start = 7.dp), fontSize = 13.sp)
+            }
+        }
         val orderHint = if (BuildConfig.IS_FIRE_TV) "Select an up or down arrow to move a channel." else "Hold a handle to drag, or use the arrows."
         Text("$orderHint Your order saves automatically. Missing channels stay in this list and reconnect when available.", color = Muted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 7.dp, bottom = 14.dp))
-        if (items.isEmpty()) QuietEmpty("Keep your channels close.", "Use the hearts in Live TV to add favourites.", icon = Icons.Outlined.FavoriteBorder)
+        if (items.isEmpty()) QuietEmpty("Keep your channels close.", if (setup == null) "Use the hearts in Live TV to add favourites."
+            else "Choose Set up favourites here or hold Select on a channel name in the guide.", icon = Icons.Outlined.FavoriteBorder)
         LazyColumn(Modifier.weight(1f, fill = false).border(1.dp, Line, RoundedCornerShape(8.dp)), contentPadding = PaddingValues(vertical = 3.dp)) {
             items(items, key = { it.id }) { favourite ->
                 val position = items.indexOfFirst { it.id == favourite.id }

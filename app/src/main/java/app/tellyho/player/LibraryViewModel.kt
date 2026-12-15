@@ -78,6 +78,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private var loadJob: Job? = null
     private var guideWindowJob: Job? = null
     private var guidePageJob: Job? = null
+    private val guideDepths = linkedMapOf<Filters, Int>()
+    private var pendingGuideChannel: String? = null
+    private var guideRevision = -1L
     private var guidePrefetchJob: Job? = null
     private var latestViewport: GuideViewport? = null
     private val changedSchedules = mutableSetOf<String>()
@@ -96,8 +99,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             while (true) {
                 delay(60_000)
-                // Time-based guide updates must not reorder posters as their scores arrive.
-                if (state.value.filters.sort != LibrarySort.Rating) reload()
+                refreshClock()
             }
         }
     }
@@ -112,14 +114,29 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         ).withGuideGroups(groups, guidePreferences.getString("collection", "").orEmpty())
     }
     private fun defaults(section: Section): Filters = when (section) {
-        Section.Guide -> guideDefaults()
+        Section.Guide -> restoreDepth(guideDefaults())
         Section.Movies, Section.Series -> {
             val saved = repository.preferences.getString("sort.${section.name}", null)
             Filters(favourites = false, sort = LibrarySort.entries.firstOrNull { it.name == saved } ?: LibrarySort.Recent)
         }
         else -> Filters(favourites = false)
     }
+    private fun rememberDepth() {
+        if (!BuildConfig.IS_FIRE_TV || state.value.section != Section.Guide) return
+        val previous = state.value.filters
+        if (previous.search.isNotBlank()) return
+        val key = previous.copy(limit = 0)
+        guideDepths.remove(key)
+        guideDepths[key] = previous.limit
+        if (guideDepths.size > 32) guideDepths.remove(guideDepths.keys.first())
+    }
+    private fun restoreDepth(filters: Filters): Filters {
+        if (!BuildConfig.IS_FIRE_TV || filters.search.isNotBlank()) return filters
+        return filters.copy(limit = maxOf(filters.limit, guideDepths[filters.copy(limit = 0)] ?: 120))
+    }
     private fun enter(section: Section, filters: Filters = defaults(section)) {
+        rememberDepth()
+        pendingGuideChannel = null
         detailsJob?.cancel()
         mutableState.update {
             it.copy(section = section, filters = filters, programmeSearch = false, programmeScope = "soon", detail = null, episodes = emptyList(),
@@ -129,8 +146,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
     fun navigate(section: Section) {
-        if (section == state.value.section) return
-        navigation.add(state.value.section)
+        if (section == state.value.section || BuildConfig.IS_FIRE_TV && section == Section.Discover) return
+        if (!BuildConfig.IS_FIRE_TV) navigation.add(state.value.section)
         enter(section)
         reload()
     }
@@ -143,9 +160,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
     fun filter(update: (Filters) -> Filters) {
         val previous = state.value.filters
-        val next = update(previous).copy(limit = 120)
-        if (next == previous) return
         val currentSection = state.value.section
+        rememberDepth()
+        val changed = update(previous).copy(limit = 120)
+        val next = if (currentSection == Section.Guide) restoreDepth(changed) else changed
+        if (next == previous) return
+        pendingGuideChannel = null
         if (next.sort != previous.sort && (currentSection == Section.Movies || currentSection == Section.Series)) {
             repository.preferences.edit { putString("sort.${currentSection.name}", next.sort.name) }
         }
@@ -159,6 +179,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
     internal fun saveGuideFilters(next: Filters) {
         // Searches, channel jumps and pagination are temporary.
+        if (BuildConfig.IS_FIRE_TV && !next.favourites && next.category.isNotBlank()) {
+            FireTvGroups.load(guidePreferences, next.source).visit(next.category)
+        }
         guidePreferences.edit {
             putStringSet("groups", next.selectedGroups)
             putString("collection", next.collection)
@@ -169,7 +192,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
     fun more() {
         if (!BuildConfig.IS_FIRE_TV || state.value.section != Section.Guide) {
-            mutableState.update { it.copy(filters = it.filters.copy(limit = (it.filters.limit + 120).coerceAtMost(10000))) }
+            val limit = if (BuildConfig.IS_FIRE_TV && state.value.section == Section.Live) FireTvChannelLimit else 10_000
+            mutableState.update { it.copy(filters = it.filters.copy(limit = (it.filters.limit + 120).coerceAtMost(limit))) }
             reload()
             return
         }
@@ -179,18 +203,23 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             val requested = state.value
             if (requested.section != Section.Guide || requested.guideEnd) return@launch
             val offset = requested.items.size
-            val count = minOf(120, 10000 - offset)
+            val count = minOf(120, FireTvChannelLimit - offset)
+            if (count <= 0) return@launch
             try {
                 val (items, schedules) = withContext(Dispatchers.IO) {
-                    val added = repository.store.tvChannels(requested.filters, count, offset)
+                    val added = repository.store.tvGuideRows(requested.filters.copy(limit = count), requested.favourites, offset)
                     val window = added.take(24)
-                    (requested.items + added) to readGuideWindow(window, requested.guideStart)
+                    val items = requested.items.appendTvPage(added) {
+                        repository.store.tvGuideRows(requested.filters.copy(limit = offset + count), requested.favourites)
+                    }
+                    items to readGuideWindow(window, requested.guideStart)
                 }
                 mutableState.update { current ->
                     if (current.items !== requested.items || current.filters != requested.filters) current
                     else current.copy(items = items, filters = current.filters.copy(limit = offset + count),
-                        guideEnd = items.size < offset + count || items.size >= 10000,
-                        programmes = if (current.guideStart == requested.guideStart) current.programmes + schedules else current.programmes)
+                        guideEnd = items.size < offset + count || items.size >= FireTvChannelLimit,
+                        programmes = if (current.guideStart == requested.guideStart)
+                            current.withTvPageListings(schedules, latestViewport?.channels?.keys.orEmpty()) else current.programmes)
                 }
             } catch (_: SQLiteException) {
                 mutableState.update { it.copy(guidePageError = it.guidePageError + 1) }
@@ -291,37 +320,49 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun openGuide() {
         openGuideAt(System.currentTimeMillis() / 3_600_000 * 3_600_000, guideDefaults())
     }
-    internal fun openTvGuide(filters: Filters, channelIndex: Int) {
+    internal fun openTvGuide(filters: Filters, channelIndex: Int, channelId: String? = null) {
         val current = state.value
-        val limit = ((channelIndex.coerceAtLeast(0) / 120 + 1) * 120).coerceAtMost(10000)
+        val limit = ((channelIndex.coerceIn(0, FireTvChannelLimit) / 120 + 1) * 120).coerceAtMost(FireTvChannelLimit)
         val hour = System.currentTimeMillis() / GuideHour * GuideHour
         if (current.section == Section.Guide && current.filters.copy(limit = limit) == filters.copy(limit = limit)) {
-            if (current.filters.limit >= limit && current.detail == null) {
+            if (current.filters.limit >= limit && current.detail == null &&
+                (channelId == null || current.guideEnd || current.items.any { it.id == channelId })) {
                 if (current.guideStart != hour) guideTime(hour)
                 return
             }
             // A deep browser jump must not attach focus to the first row of the old page.
             mutableState.update { it.copy(items = emptyList(), loading = true) }
         }
-        openGuideAt(hour, filters.copy(limit = limit))
+        openGuideAt(hour, filters.copy(limit = limit), channelId)
     }
     fun jumpChannel(channel: Channel, programme: Programme) {
-        openGuideAt(programme.start, Filters(search = channel.name, favourites = false))
+        openGuideAt(programme.start, Filters(search = channel.name, favourites = false), channel.id.takeIf { BuildConfig.IS_FIRE_TV })
     }
-    private fun openGuideAt(time: Long, filters: Filters) {
+    private fun openGuideAt(time: Long, filters: Filters, channelId: String? = null) {
         val chosen = time.coerceAtLeast(System.currentTimeMillis() - 30 * 86_400_000L)
+        rememberDepth()
         if (state.value.section != Section.Guide) {
-            navigation.add(state.value.section)
+            if (!BuildConfig.IS_FIRE_TV) navigation.add(state.value.section)
             enter(Section.Guide, filters)
         }
-        mutableState.update { it.copy(section = Section.Guide, filters = filters, programmeSearch = false, detail = null,
+        pendingGuideChannel = channelId
+        mutableState.update { it.copy(section = Section.Guide, filters = restoreDepth(filters), programmeSearch = false, detail = null,
             guideStart = chosen, guideAnchor = guideAnchor(chosen), guideJump = it.guideJump + 1) }
         reload()
     }
     fun clearMessage() { mutableState.update { it.copy(message = "") } }
     fun message(text: String) { mutableState.update { it.copy(message = text) } }
     private fun type(section: Section) = when (section) { Section.Movies -> "movie"; Section.Series -> "series"; Section.Search -> "all"; else -> "live" }
-    fun reload(typing: Boolean = false) {
+    internal fun refreshClock() {
+        // Programme title searches change with the time. A normal guide only needs fresh listings.
+        val current = state.value
+        if (current.filters.sort == LibrarySort.Rating) return
+        val guide = BuildConfig.IS_FIRE_TV && current.section == Section.Guide
+        if (guide && (guidePageJob?.isActive == true || loadJob?.isActive == true)) return
+        reload(reuseGuide = guide && current.filters.search.isBlank() && current.items.isNotEmpty() &&
+            current.displayedGuideFilters == current.filters.copy(limit = 0) && guideRevision == repository.changes.value)
+    }
+    fun reload(typing: Boolean = false, reuseGuide: Boolean = false) {
         guideWindowJob?.cancel()
         if (guidePageJob?.isActive == true) {
             guidePageJob?.cancel()
@@ -334,6 +375,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         loadJob = viewModelScope.launch {
             if (typing) delay(120)
             val requested = state.value
+            val target = pendingGuideChannel
+            val revision = repository.changes.value
             val visibleRows = latestViewport?.channels?.values?.toList()
             val result = withContext(Dispatchers.IO) {
                 val store = repository.store
@@ -365,10 +408,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val genres = if (section == Section.Movies || section == Section.Series) store.genres(mediaType) else emptyList()
                 ensureActive()
-                val filters = if (guide) requested.filters.availableGuideGroups(categories, collections, guideSource, favourites.isNotEmpty())
+                val hasFavourites = if (BuildConfig.IS_FIRE_TV) favourites.hasChannelsFor(guideSource) else favourites.isNotEmpty()
+                var filters = if (guide) requested.filters.availableGuideGroups(categories, collections, guideSource, hasFavourites)
                     else requested.filters
                 val showFavourites = guide && filters.favourites
-                val items = if (catalogue) store.library(mediaType, filters.search, if (showFavourites) "" else filters.category,
+                val items = if (guide && reuseGuide && target == null && revision == guideRevision && filters == requested.filters) {
+                    requested.items
+                } else if (guide && BuildConfig.IS_FIRE_TV) {
+                    store.tvGuideRows(filters, favourites, throughChannel = target).also { rows ->
+                        if (rows.size > filters.limit) filters = filters.copy(limit = minOf((rows.size + 119) / 120 * 120, FireTvChannelLimit))
+                    }.let { if (it == requested.items) requested.items else it }
+                } else if (catalogue) store.library(mediaType, filters.search, if (showFavourites) "" else filters.category,
                     filters.source, filters.genre, favouritesOnly = showFavourites, catchupOnly = filters.catchup, limit = filters.limit,
                     sort = filters.sort, collection = if (showFavourites) "" else filters.collection,
                     groups = if (showFavourites) emptySet() else filters.groups) else emptyList()
@@ -382,7 +432,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 val programmes = when {
                     guide -> {
                         val initialRows = if (BuildConfig.IS_FIRE_TV) {
-                            visibleRows?.takeIf { it.isNotEmpty() && requested.items == items } ?: items.take(32)
+                            val targetIndex = if (target == null) -1 else items.indexOfFirst { it.id == target }
+                            if (targetIndex >= 0) items.neighbours(targetIndex, 32)
+                            else visibleRows?.takeIf { it.isNotEmpty() && requested.items === items } ?: items.take(32)
                         } else items
                         readGuideWindow(initialRows, requested.guideStart)
                     }
@@ -400,7 +452,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 ensureActive()
                 requested.copy(sources = sources, filters = filters, items = items, categories = categories, genres = genres,
                     displayedGuideFilters = if (guide) filters.copy(limit = 0) else null,
-                    guideEnd = guide && (items.size < filters.limit || items.size >= 10000),
+                    guideEnd = guide && (items.size < filters.limit || items.size >= if (BuildConfig.IS_FIRE_TV) FireTvChannelLimit else 10_000),
                     favourites = favourites, recent = recents, homeChannels = homeChannels, homeTime = if (home) now else requested.homeTime, reminders = store.reminders(),
                     unfinished = if (home) store.unfinished() else emptyList(),
                     supersededEpisodeDownloads = if (home) store.supersededEpisodeDownloads(
@@ -419,8 +471,15 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     programmes = programmes, guideBuffer = GuideBuffer(), homeProgrammes = store.guide(nowPlayingChannels, now, now + 1),
                     programmeResults = results, loading = false)
             }
+            pendingGuideChannel = null
+            if (BuildConfig.IS_FIRE_TV && result.section == Section.Guide && requested.filters.favourites &&
+                !result.filters.favourites && result.categories.isNotEmpty() && guideDefaults().favourites) {
+                saveGuideFilters(result.filters)
+            }
             guidePrefetchJob?.cancel()
-            val retainBuffer = result.section == Section.Guide && requested.items == result.items
+            guideRevision = if (result.section == Section.Guide) revision else -1L
+            val retainBuffer = result.section == Section.Guide &&
+                (if (BuildConfig.IS_FIRE_TV) requested.items === result.items else requested.items == result.items)
             if (retainBuffer) changedSchedules.addAll(state.value.guideBuffer.rows.keys) else latestViewport = null
             mutableState.update { current -> result.copy(detail = current.detail, episodes = current.episodes,
                 detailsLoading = current.detailsLoading, message = current.message,
@@ -430,15 +489,53 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
     fun favourite(channel: Channel) { viewModelScope.launch {
         try {
-            val saved = withContext(Dispatchers.IO) { favouriteLock.withLock {
-                repository.store.toggleFavourite(channel)
-                repository.store.item(channel.id)?.favourite == true
-            } }
-            repository.changed()
+            val saved = favouriteLock.withLock {
+                val before = state.value
+                val updateHeart = BuildConfig.IS_FIRE_TV && canUpdateHeart(before)
+                val (added, updated) = withContext(Dispatchers.IO) {
+                    val store = repository.store
+                    store.toggleFavourite(channel)
+                    val added = store.item(channel.id)?.favourite == true
+                    val update = if (updateHeart) {
+                        // The browser can highlight a channel outside the loaded guide rows.
+                        val index = before.items.indexOfFirst { it.id == channel.id }
+                        val items = if (index < 0) before.items else before.items.toMutableList().apply {
+                            this[index] = this[index].copy(favourite = added)
+                        }
+                        items to store.favourites()
+                    } else null
+                    added to update
+                }
+                if (updated != null && canUpdateHeart(before)) {
+                    mutableState.update { it.copy(items = updated.first, favourites = updated.second) }
+                } else repository.changed()
+                added
+            }
             mutableFavouriteFeedback.emit("${channel.name} ${if (saved) "added to favourites" else "removed from favourites"}")
         } catch (_: Exception) { message("This favourite could not be saved. Please try again.") }
     } }
+    // A heart doesn't change membership in a normal guide. Use the normal reload if a filter, page
+    // or provider changed during the write, or if removing a channel will shorten the favourites list.
+    private fun canUpdateHeart(before: LibraryState): Boolean {
+        val current = state.value
+        return current.section == Section.Guide && !current.filters.favourites && !current.loading &&
+            current.items === before.items && current.filters == before.filters && guideRevision == repository.changes.value &&
+            loadJob?.isActive != true && guidePageJob?.isActive != true
+    }
     fun removeFavourite(id: String) { viewModelScope.launch(Dispatchers.IO) { repository.store.removeFavourite(id); repository.changed() } }
+    internal suspend fun saveTvFavourites(changes: FireTvFavouriteChanges, show: Boolean, source: String): String? {
+        val first = withContext(Dispatchers.IO) {
+            favouriteLock.withLock { repository.store.applyTvFavourites(changes, source) }
+        }
+        if (show && first != null) {
+            val base = if (state.value.section == Section.Guide) state.value.filters else Filters()
+            val next = base.copy(favourites = true, source = source, search = "", catchup = false, limit = 120)
+            saveGuideFilters(next)
+            openGuideAt(System.currentTimeMillis() / GuideHour * GuideHour, next, first)
+        }
+        if (changes.add.isNotEmpty() || changes.remove.isNotEmpty()) repository.changed()
+        return first
+    }
     fun orderFavourites(ids: List<String>) { viewModelScope.launch(Dispatchers.IO) {
         try { repository.store.orderFavourites(ids); repository.changed() } catch (_: IllegalArgumentException) { message("Your favourites changed. Reopen the list and try again.") }
     } }

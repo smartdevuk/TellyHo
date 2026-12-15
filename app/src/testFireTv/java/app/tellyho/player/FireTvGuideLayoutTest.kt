@@ -14,8 +14,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -53,7 +55,7 @@ class FireTvGuideLayoutTest {
     }
 
     @Test fun guideToolsAndTheActiveGroupRemainVisibleInBothGuideSizes() {
-        val groups = (1..100).map { "Regional television · $it" }
+        val groups = (1..232).map { "Regional television · $it" }
         val channels = listOf("North Star", "Pacific Sport", "Vista", "World Report", "Arc Cinema", "Wild Planet",
             "Signal Music", "The Workshop", "Orbit", "The Arts", "Garden Life", "Metro Arena").mapIndexed { i, name ->
             Channel(id = "demo$i", sourceId = "demo", key = "$i", name = name, category = groups[80],
@@ -71,7 +73,10 @@ class FireTvGuideLayoutTest {
                 Programme("demo", channel.epg, titles[(index + offset) % titles.size], start, start + duration)
             }
         }.toMap()
-        val library = LibraryState(section = Section.Guide, items = channels, categories = groups,
+        val starred = channels.single { it.favourite }
+        val saved = Favourite(sourceId = starred.sourceId, name = starred.name, epg = starred.epg, preferredKey = starred.key,
+            quality = "HD", catchup = false, order = 0, itemId = starred.id, channel = starred)
+        val library = LibraryState(section = Section.Guide, items = channels, categories = groups, favourites = listOf(saved),
             filters = Filters(favourites = false, category = groups[80]), guideStart = hour, programmes = programmes)
         compose.setContent {
             val input = LocalInputModeManager.current
@@ -80,32 +85,45 @@ class FireTvGuideLayoutTest {
                 Box(Modifier.fillMaxSize().padding(start = if (preview.value) 68.dp else 10.dp, end = 10.dp,
                     top = if (preview.value) 165.dp else 10.dp, bottom = 10.dp)) {
                     GuideScreen(library, preview.value, {}, { _, _ -> error("Unexpected tune") }, {}, {}, {},
-                        playingId = channels.first().id, tvSession = session, returnToVideo = {})
+                        playingId = channels.first().id, tvSession = session, returnToVideo = {}, setupFavourites = {})
                 }
             }
         }
         compose.onNodeWithContentDescription(channels.first().name).assertIsFocused()
+        compose.onNodeWithText("Hold Select  ·  Favourite").assertIsDisplayed()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
+        val hint = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("Hold Select  ·  Unfavourite").assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(hint) }
+        assertTrue(!hint.single().hasVisualOverflow && !hint.single().isLineEllipsized(0))
+        capture("favourites")
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         val grid = compose.onNodeWithContentDescription("TV guide grid").fetchSemanticsNode()
         assertTrue(grid.size.height > 400)
-        compose.onNodeWithText("Guide tools").assertIsDisplayed()
+        compose.onNodeWithText("Quick filters").assertIsDisplayed()
         capture("channels")
         press(KeyEvent.KEYCODE_MENU)
-        compose.onNodeWithContentDescription("Guide tools").assertIsFocused()
+        compose.onNodeWithContentDescription("Quick filters").assertIsFocused()
+        compose.onNodeWithText("Set up favourites").assertIsDisplayed()
         capture("tools")
         press(KeyEvent.KEYCODE_MENU)
         compose.runOnIdle { preview.value = true }
         compose.onNodeWithText("Hold ←  Channels").assertIsDisplayed()
-        compose.onNodeWithText("Guide tools").assertIsDisplayed()
+        compose.onNodeWithText("Quick filters").assertIsDisplayed()
         press(KeyEvent.KEYCODE_MENU)
-        repeat(6) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        capture("compact-filters")
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         val next = compose.onNodeWithText(groups[81]).assertIsDisplayed().fetchSemanticsNode()
+        compose.onNodeWithText("82 / 232").assertIsDisplayed()
         assertEquals(next.size.height.toFloat(), next.boundsInRoot.height, 1f)
         capture("groups")
+        press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+        compose.onNodeWithContentDescription("Channel groups").assert(!hasStateDescription(groups[81]))
+        press(KeyEvent.KEYCODE_MEDIA_REWIND)
+        compose.onNodeWithContentDescription("Channel groups").assert(hasStateDescription(groups[81]))
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.runOnIdle { assertEquals(channels[1].id, session.highlighted?.first?.id) }
     }
