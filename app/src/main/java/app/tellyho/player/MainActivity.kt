@@ -1,0 +1,585 @@
+package app.tellyho.player
+
+import android.Manifest
+import android.content.Intent
+import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.WindowManager
+import android.view.KeyEvent
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.annotation.ChecksSdkIntAtLeast
+import androidx.annotation.RequiresApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuOpen
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+
+class MainActivity : ComponentActivity() {
+    internal val library: LibraryViewModel by viewModels()
+    internal lateinit var playback: Playback
+        private set
+    private var pictureInPicture by mutableStateOf(false)
+    private var videoBounds = IntRect.Zero
+    private var pendingReminder: Pair<String, Boolean>? = null
+    private val pictureInPictureReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != PictureInPictureControls.Action || !intent.hasExtra(PictureInPictureControls.Playing)) return
+            if (!(pictureInPicture || isInPictureInPictureMode) || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+            playback.setPlaying(intent.getBooleanExtra(PictureInPictureControls.Playing, false))
+        }
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        playback = Playback(this, library.repository)
+        if (!BuildConfig.IS_FIRE_TV) {
+            ContextCompat.registerReceiver(this, pictureInPictureReceiver, IntentFilter(PictureInPictureControls.Action), ContextCompat.RECEIVER_NOT_EXPORTED)
+            lifecycleScope.launch { playback.state.map { Triple(it.canEnterPictureInPicture, it.playWhenReady, it.playing != null && it.error.isBlank()) }.distinctUntilChanged().collect { updatePictureInPicture() } }
+        }
+        captureReminderIntent(intent)
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) {
+            withContext(Dispatchers.IO) { library.reminders.restore() }
+            while (true) { withContext(Dispatchers.IO) { library.reminders.deliverDue() }; delay(5000) }
+        } }
+        setContent { TellyHoTheme { TellyHoApp(library, playback, pictureInPicture, ::updateVideoBounds) } }
+    }
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.O)
+    private fun supportsPictureInPicture(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        !BuildConfig.IS_FIRE_TV && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = handleMediaKey(keyCode, event) || super.onKeyDown(keyCode, event)
+    override fun onKeyLongPress(keyCode: Int, event: KeyEvent): Boolean =
+        returnToVideoOnHeldBack(keyCode) || super.onKeyLongPress(keyCode, event)
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        // Some remotes only send a down/up pair, without a long-press repeat.
+        if (event.isTracking && !event.isCanceled && event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout() &&
+            returnToVideoOnHeldBack(keyCode)) return true
+        return handleMediaKey(keyCode, event) || super.onKeyUp(keyCode, event)
+    }
+    private fun returnToVideoOnHeldBack(keyCode: Int): Boolean {
+        if (!BuildConfig.IS_FIRE_TV || keyCode != KeyEvent.KEYCODE_BACK || !::playback.isInitialized) return false
+        val state = playback.state.value
+        if (state.playing == null || (state.fullscreen && !state.guide)) return false
+        playback.fullscreenVideo()
+        return true
+    }
+    private fun handleMediaKey(keyCode: Int, event: KeyEvent): Boolean {
+        if (!BuildConfig.IS_FIRE_TV || !::playback.isInitialized) return false
+        val state = playback.state.value
+        val playing = state.playing ?: return false
+        val pressed = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+        when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (pressed) playback.togglePlay()
+            KeyEvent.KEYCODE_MEDIA_PLAY -> if (pressed) playback.setPlaying(true)
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> if (pressed) playback.setPlaying(false)
+            KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                if (pressed && state.duration > 0 && (playing.programme != null || playing.item.type != "live")) {
+                    playback.seek(state.position + if (keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) -10_000 else 30_000)
+                }
+            }
+            else -> return false
+        }
+        return true
+    }
+    private fun updatePictureInPicture() {
+        if (supportsPictureInPicture()) runCatching { configurePlayerPictureInPicture(playback.state.value, videoBounds) }
+    }
+    private fun updateVideoBounds(bounds: IntRect) { if (!pictureInPicture && bounds != videoBounds) { videoBounds = bounds; updatePictureInPicture() } }
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && supportsPictureInPicture() && playback.state.value.canEnterPictureInPicture) {
+            runCatching { configurePlayerPictureInPicture(playback.state.value, videoBounds, enter = true) }
+        }
+    }
+    @RequiresApi(Build.VERSION_CODES.O)
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pictureInPicture = isInPictureInPictureMode
+        if (isInPictureInPictureMode) playback.endDoubleSpeed()
+    }
+    private fun captureReminderIntent(incoming: Intent?) {
+        if (incoming?.action == OfflineDownloadService.Show) {
+            if (::playback.isInitialized) playback.fullscreen(false)
+            library.navigate(Section.Offline)
+            incoming.action = Intent.ACTION_MAIN
+            return
+        }
+        if (incoming?.action !in listOf(ReminderActions.Show, ReminderActions.Watch)) return
+        val id = incoming?.getStringExtra(ReminderActions.Id)?.takeIf { it.length <= 100 } ?: return
+        pendingReminder = id to (incoming.action == ReminderActions.Watch)
+        incoming.action = Intent.ACTION_MAIN; incoming.removeExtra(ReminderActions.Id)
+    }
+    private fun openPendingReminder() {
+        val pending = pendingReminder ?: return
+        pendingReminder = null
+        if (pending.second) library.watchReminder(pending.first) { playback.play(it) }
+        else lifecycleScope.launch {
+            if (!withContext(Dispatchers.IO) { library.reminders.showAgain(pending.first) }) library.message("This programme reminder has expired or was dismissed.")
+        }
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent); captureReminderIntent(intent)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) openPendingReminder()
+    }
+    override fun onStart() { super.onStart(); playback.onVisible(); openPendingReminder() }
+    override fun onPause() { playback.endDoubleSpeed(); super.onPause() }
+    override fun onStop() {
+        // A visible PiP window is paused, not stopped. Stop always means hidden.
+        playback.onHidden()
+        super.onStop()
+    }
+    override fun onDestroy() {
+        if (!BuildConfig.IS_FIRE_TV) unregisterReceiver(pictureInPictureReceiver)
+        playback.release()
+        super.onDestroy()
+    }
+}
+
+private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, val guide: Boolean, val isPlaying: Boolean)
+
+@Composable private fun PlayerControls(playback: Playback, state: State<PlaybackState>, bounds: Modifier,
+                                       recent: List<Channel>, programmes: Map<String, List<Programme>>, openGuide: () -> Unit) {
+    PlayerOverlay(playback, state.value, bounds, recent, programmes, openGuide)
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable fun TellyHoApp(viewModel: LibraryViewModel, playback: Playback, pictureInPicture: Boolean = false, videoBounds: (IntRect) -> Unit = {}) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val playbackState = playback.state.collectAsStateWithLifecycle()
+    // Position ticks belong to the transport controls, not the guide, library or video surface.
+    val player by remember(playbackState) { derivedStateOf(structuralEqualityPolicy()) {
+        with(playbackState.value) { PlayerLayout(playing, fullscreen, guide, isPlaying) }
+    } }
+    val context = LocalContext.current
+    val activity = context as ComponentActivity
+    val offline = remember(context) { (context.applicationContext as TellyHoApplication).offline }
+    val downloadedIds by remember(offline) { offline.state.map { it.items.map { item -> item.id }.toSet() }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(initialValue = emptySet())
+    val appUpdates = if (BuildConfig.UPDATE_REPOSITORY_ID.isNotBlank()) remember(context) { appUpdateController(context) } else null
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    fun openOffline() { playback.fullscreen(false); viewModel.navigate(Section.Offline) }
+    val downloadNotificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (!allowed) viewModel.message("You can follow download progress in Offline.")
+    }
+    var downloadError by remember(state.detail?.id) { mutableStateOf("") }
+    fun requestDownloadNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !viewModel.repository.preferences.getBoolean("askedDownloadNotifications", false)) {
+            viewModel.repository.preferences.edit { putBoolean("askedDownloadNotifications", true) }
+            downloadNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    fun downloadTitle(item: Channel) {
+        downloadError = ""
+        val parent = state.detail?.id
+        scope.launch {
+            try {
+                offline.enqueue(item)
+                requestDownloadNotifications()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val notice = if (error is OfflineTransferException) error.message.orEmpty() else "Couldn’t queue this download. Check storage and source availability."
+                if (parent == viewModel.state.value.detail?.id) downloadError = notice else viewModel.message(notice)
+            }
+        }
+    }
+    fun downloadProgramme(channel: Channel, programme: Programme) {
+        scope.launch {
+            try {
+                val progress = withContext(Dispatchers.IO) { viewModel.repository.store.archivePosition(channel.id, programme, includeCompleted = true) }
+                offline.enqueue(channel, programme, progress)
+                requestDownloadNotifications()
+                if (snackbar.showSnackbar("Added to your offline downloads", actionLabel = "View") == SnackbarResult.ActionPerformed) openOffline()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                viewModel.message("This programme could not be queued. Check that it has finished, catch-up is available and there is enough storage.")
+            }
+        }
+    }
+    var playerBounds by remember { mutableStateOf(IntRect.Zero) }
+    var showSource by remember { mutableStateOf(false) }
+    var editingSource by remember { mutableStateOf<Source?>(null) }
+    var editingConnection by remember { mutableStateOf<Connection?>(null) }
+    var returnToPhone by remember { mutableStateOf(false) }
+    var showReminders by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val accessibility = LocalAccessibilityManager.current
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        viewModel.message(if (allowed) {
+            if (viewModel.reminders.preciseTimingAllowed()) "Notifications enabled." else "Notifications enabled. Open the bell to allow precise timing."
+        } else "Reminders will still appear in Telly Ho!")
+    }
+    fun enableNotifications() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val permission = Manifest.permission.POST_NOTIFICATIONS
+            val asked = viewModel.repository.preferences.getBoolean("askedReminderNotifications", false)
+            if (ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED && (!asked || activity.shouldShowRequestPermissionRationale(permission))) {
+                viewModel.repository.preferences.edit { putBoolean("askedReminderNotifications", true) }
+                notificationPermission.launch(permission)
+                return
+            }
+        }
+        val settings = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+        }
+        if (!launchSystemScreen { context.startActivity(settings) }) {
+            showReminders = false
+            viewModel.message("This device has no notification settings screen for Telly Ho!. Reminders are available in the app.")
+        }
+    }
+    fun followProgramme(title: String) {
+        val adding = state.followed.none { it.equals(title, ignoreCase = true) }
+        viewModel.follow(title)
+        if (adding && Build.VERSION.SDK_INT >= 33 && !viewModel.reminders.notificationsAllowed() &&
+            !viewModel.repository.preferences.getBoolean("askedReminderNotifications", false)) enableNotifications()
+    }
+    fun bookReminder(channel: Channel, programme: Programme) {
+        viewModel.toggleReminder(channel, programme) {
+            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && !viewModel.repository.preferences.getBoolean("askedReminderNotifications", false)) enableNotifications()
+            else if (!viewModel.reminders.notificationsAllowed()) viewModel.message("Reminder saved. Enable notifications under Programme reminders for alerts outside the app.")
+        }
+    }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch { try {
+            withContext(Dispatchers.IO) { val text = FavouriteBackup.export(viewModel.repository.store); context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(text) } ?: error("Could not open this file.") }
+            viewModel.message("Favourite list saved. Provider passwords were excluded.")
+        } catch (_: Exception) { viewModel.message("The favourite list could not be saved. Try another location.") } }
+    }
+    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch { try {
+            val count = withContext(Dispatchers.IO) {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                    val result = StringBuilder(); val buffer = CharArray(8192)
+                    while (true) { val size = reader.read(buffer); if (size < 0) break; result.append(buffer, 0, size); require(result.length <= 2_000_000) { "The favourite list is too large." } }
+                    result.toString()
+                } ?: error("Could not open this file.")
+                FavouriteBackup.restore(viewModel.repository.store, text)
+            }
+            viewModel.repository.changed(); viewModel.message("Restored $count favourites. Your existing list was kept.")
+        } catch (_: Exception) { viewModel.message("The favourite list could not be restored. Add the matching provider first and choose a Telly Ho! export file.") } }
+    }
+    fun openFavouriteFilePicker(launch: () -> Unit) {
+        if (!launchSystemScreen(launch)) viewModel.message("This device needs a system file picker to save or restore favourites.")
+    }
+    fun edit(source: Source?) {
+        scope.launch {
+            try { editingConnection = if (source != null) withContext(Dispatchers.IO) { viewModel.repository.store.connection(source.id) } else null; editingSource = source; showSource = true }
+            catch (_: Exception) { viewModel.message("The provider details could not be unlocked on this phone.") }
+        }
+    }
+    fun openGuide() {
+        viewModel.openGuide()
+        playback.guide(true)
+    }
+    fun showGuideMenus() { playback.fullscreen(false); returnToPhone = true }
+    LaunchedEffect(state.section, player.fullscreen) { if (state.section != Section.Guide || player.fullscreen) returnToPhone = false }
+    LaunchedEffect(state.message) { if (state.message.isNotBlank()) { snackbar.showSnackbar(state.message); viewModel.clearMessage() } }
+    LaunchedEffect(viewModel) { viewModel.favouriteFeedback.collectLatest { message ->
+        snackbar.currentSnackbarData?.dismiss()
+        val duration = accessibility?.calculateRecommendedTimeoutMillis(1800, containsIcons = false, containsText = true, containsControls = false) ?: 1800
+        withTimeoutOrNull(duration) { snackbar.showSnackbar(message, duration = SnackbarDuration.Indefinite) }
+    } }
+    LaunchedEffect(player.fullscreen, pictureInPicture) {
+        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        if (player.fullscreen || pictureInPicture) { controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE; controller.hide(WindowInsetsCompat.Type.systemBars()) }
+        else controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+    LaunchedEffect(player.isPlaying) { if (player.isPlaying) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    LaunchedEffect(playerBounds) { videoBounds(playerBounds) }
+    BackHandler(enabled = showSource || showReminders || state.detail != null || player.fullscreen || (!returnToPhone && state.section != Section.Home)) {
+        when {
+            showReminders -> showReminders = false
+            showSource -> { showSource = false; editingSource = null; editingConnection = null }
+            state.detail != null -> viewModel.closeDetails()
+            player.fullscreen && player.guide -> showGuideMenus()
+            player.fullscreen && player.playing?.item?.type == "live" -> openGuide()
+            player.fullscreen -> playback.fullscreen(false)
+            else -> viewModel.back()
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Background).onPreviewKeyEvent { key ->
+        if (!BuildConfig.IS_FIRE_TV || key.nativeKeyEvent.keyCode != KeyEvent.KEYCODE_MENU || !player.fullscreen || player.playing?.item?.type != "live") return@onPreviewKeyEvent false
+        if (key.nativeKeyEvent.action == KeyEvent.ACTION_UP && !key.nativeKeyEvent.isCanceled) {
+            if (player.guide) playback.guide(false) else openGuide()
+        }
+        true
+    }) {
+        val expanded = maxWidth >= 900.dp
+        val containerWidth = maxWidth
+        val containerHeight = maxHeight
+        val isLandscape = maxWidth > maxHeight
+        val phone = !BuildConfig.IS_FIRE_TV && maxWidth < 600.dp && !isLandscape
+        val showPhoneTabs = phone && !player.fullscreen && !pictureInPicture && WindowInsets.ime.getBottom(density) == 0
+        val bannerInset = if (showPhoneTabs) 78.dp else 12.dp
+        fun navigate(section: Section) {
+            returnToPhone = false
+            viewModel.navigate(section)
+        }
+        val previewWidth = if (isLandscape) (containerHeight * .28f * (16f / 9)).coerceAtMost(containerWidth * .4f) else containerWidth * .52f
+        if (!player.fullscreen && !pictureInPicture) {
+            LibraryBackdrop(state.section)
+        }
+        if (pictureInPicture && player.playing != null) {
+            PlayerAnchor(Modifier.fillMaxSize()) { playerBounds = it }
+        } else if (player.fullscreen && player.playing != null) {
+            if (player.guide) Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(10.dp)) {
+                GuidePreview(player, playback, previewWidth, { playerBounds = it }, ::showGuideMenus)
+                GuideScreen(state, true, viewModel::filter, playback::playGuide, viewModel::favourite, viewModel::guideTime, viewModel::more, modifier = Modifier.weight(1f), playingId = player.playing?.item?.id, viewportTime = viewModel::guideViewport, remind = ::bookReminder, extendGuide = viewModel::extendVisibleGuide,
+                    download = ::downloadProgramme, downloadedIds = downloadedIds, openOffline = ::openOffline, prefetchGuide = viewModel::prefetchGuide, refresh = viewModel::refresh, follow = ::followProgramme,
+                    fromStart = { channel, programme -> playback.play(channel, programme, resume = false) })
+            } else PlayerAnchor(Modifier.fillMaxSize()) { playerBounds = it }
+        } else Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            if (!phone) NavigationRail(state.section, expanded, ::navigate)
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (expanded) 26.dp else if (phone && state.section == Section.Guide) 10.dp else 16.dp)) {
+                if (!(isLandscape && (state.section == Section.Guide || containerHeight < 500.dp))) {
+                    LibraryHeader(state, phone, expanded, ::navigate) { showReminders = true }
+                }
+                if (player.playing != null) {
+                    if (state.section == Section.Guide) GuidePreview(player, playback, previewWidth, { playerBounds = it }, ::showGuideMenus)
+                    else {
+                        PlayerAnchor(Modifier.fillMaxWidth().heightIn(max = if (isLandscape) 140.dp else 230.dp).aspectRatio(16f / 9).clip(RoundedCornerShape(9.dp))) { playerBounds = it }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (state.loading) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    else when (state.section) {
+                        Section.Home -> {
+                            val ready by remember(offline) { offline.state.map { it.items.filter { item -> item.status == OfflineStatus.Ready } }.distinctUntilChanged() }.collectAsStateWithLifecycle(initialValue = emptyList())
+                            HomeScreen(state, { channel, programme -> playback.play(channel, programme) }, viewModel::details, { navigate(Section.Settings); edit(null) }, ::navigate,
+                                ready, { playback.playOffline(it) })
+                        }
+                        Section.Discover, Section.MyList -> DiscoverScreen(state, viewModel::details, ::navigate, playback::playGuide,
+                            ::bookReminder, ::followProgramme, ::downloadProgramme, downloadedIds, ::openOffline, viewModel::jumpChannel)
+                        Section.Guide -> GuideScreen(state, false, viewModel::filter, playback::playGuide, viewModel::favourite, viewModel::guideTime, viewModel::more, playingId = player.playing?.item?.id, viewportTime = viewModel::guideViewport, remind = ::bookReminder, extendGuide = viewModel::extendVisibleGuide,
+                            download = ::downloadProgramme, downloadedIds = downloadedIds, openOffline = ::openOffline, prefetchGuide = viewModel::prefetchGuide, refresh = viewModel::refresh, follow = ::followProgramme,
+                    fromStart = { channel, programme -> playback.play(channel, programme, resume = false) })
+                        Section.Live -> LiveScreen(state, viewModel::filter, playback::playGuide, viewModel::favourite, viewModel::more)
+                        Section.Movies, Section.Series -> MediaLibraryScreen(state, viewModel::filter, viewModel::details, viewModel::more)
+                        Section.Search -> {
+                            val ready by remember(offline) { offline.state.map { it.items.filter { item -> item.status == OfflineStatus.Ready } }.distinctUntilChanged() }.collectAsStateWithLifecycle(initialValue = emptyList())
+                            SearchScreen(state, viewModel::filter, viewModel::searchMode, viewModel::details, playback::playGuide, viewModel::jumpChannel, viewModel::more,
+                                download = ::downloadProgramme, downloadedIds = downloadedIds, openOffline = ::openOffline, remind = ::bookReminder,
+                                follow = ::followProgramme, ready = ready, localPlay = { playback.playOffline(it) })
+                        }
+                        Section.Offline -> {
+                            val saved by offline.state.collectAsStateWithLifecycle()
+                            OfflineScreen(saved, { playback.playOffline(it) }, offline::pause, offline::resume,
+                                { id -> if (player.playing?.offlineId == id) playback.stop(); offline.remove(id) }, offline::setWifiOnly,
+                                {
+                                    if (playback.state.value.playing?.let { it.offlineId == null } == true) playback.stop()
+                                    offline.startDownloads()
+                                }, prioritise = offline::prioritise, setPosition = offline::saveProgress,
+                                restart = { playback.playOffline(it, resume = false) }, checkFiles = offline::checkFiles)
+                        }
+                        Section.Settings -> SettingsScreen(state, viewModel.repository, ::edit, viewModel::refresh, { source -> if ((source.type == "plex" || player.playing?.offlineId == null) && player.playing?.item?.sourceId == source.id) playback.stop(); viewModel.deleteSource(source) }, viewModel::orderFavourites, viewModel::removeFavourite,
+                            { openFavouriteFilePicker { export.launch("Telly-Ho-favourites.json") } },
+                            { openFavouriteFilePicker { restore.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) } },
+                            appUpdates = appUpdates, viewModel = viewModel)
+                    }
+                }
+            }
+            if (showPhoneTabs) PhoneNavigation(state.section, ::navigate)
+            }
+        }
+        if (player.playing != null && playerBounds.width > 0 && playerBounds.height > 0) {
+            val bounds = with(density) { Modifier.offset { androidx.compose.ui.unit.IntOffset(playerBounds.left, playerBounds.top) }.size(playerBounds.width.toDp(), playerBounds.height.toDp()) }
+            AndroidView(factory = { viewContext -> PlayerView(viewContext).apply {
+                this.player = playback.player; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setEnableComposeSurfaceSyncWorkaround(true); setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER); setBackgroundColor(android.graphics.Color.BLACK)
+                if (BuildConfig.IS_FIRE_TV) { isFocusable = false; descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS }
+            } }, modifier = bounds, update = { it.player = playback.player })
+            if (!pictureInPicture) PlayerControls(playback, playbackState, bounds, state.recent, state.homeProgrammes, ::openGuide)
+        }
+        if (!pictureInPicture) SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(start = 12.dp, end = 12.dp, bottom = bannerInset))
+        val reminder = state.reminders.firstOrNull { it.delivered && !it.shown && it.end > System.currentTimeMillis() }
+        if (reminder != null && !pictureInPicture && lifecycleState.isAtLeast(Lifecycle.State.STARTED)) ProgrammeReminderBanner(reminder,
+            watch = { viewModel.watchReminder(reminder.id) { playback.play(it) } }, dismiss = { viewModel.dismissReminder(reminder.id) }, seen = { viewModel.seenReminder(reminder.id) },
+            modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(start = 12.dp, end = 12.dp, bottom = if (player.fullscreen && !player.guide) 72.dp else bannerInset))
+    }
+    if (appUpdates != null) {
+        val idle = lifecycleState == Lifecycle.State.RESUMED && player.playing == null && !pictureInPicture
+        val canPrompt = idle && LocalWindowInfo.current.isWindowFocused && !state.loading && !showSource && !showReminders && state.detail == null &&
+            state.section != Section.Settings && WindowInsets.ime.getBottom(density) == 0 &&
+            state.reminders.none { it.delivered && !it.shown && it.end > System.currentTimeMillis() }
+        AppUpdateHost(appUpdates, canCheck = idle && !BuildConfig.DEBUG, canPrompt = canPrompt) { apk -> launchAppUpdate(activity, apk) }
+    }
+    if (showSource) SourceDialog(editingSource, editingConnection, {
+        showSource = false
+        editingSource = null
+        editingConnection = null
+    }, { id, name, type, connection, done ->
+        val previous = editingSource
+        if (previous?.type == "plex" && type == "plex") {
+            viewModel.changePlexProfile(previous.id, connection) {
+                if (playback.state.value.playing?.item?.sourceId == previous.id) playback.stop()
+                done()
+            }
+        } else viewModel.saveSource(id, name, type, connection, done)
+    }, allowPlex = state.sources.none { it.type == "plex" }, hidden = pictureInPicture)
+    if (state.detail != null && !pictureInPicture) {
+        val mediaStatus by remember(offline) {
+            offline.state.map { downloads -> downloads.items.filter { it.isVod }.associate { it.mediaId to it.status } }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = emptyMap())
+        DetailsDialog(state, viewModel::closeDetails, viewModel::toggleSaved, viewModel::separate,
+            mediaStatus, ::downloadTitle, ::openOffline, downloadError) { item, resume -> playback.play(item, resume = resume) }
+    }
+    if (showReminders && !pictureInPicture) ProgrammeReminderDialog(state.reminders, viewModel.reminders.notificationsAllowed(), viewModel.reminders.preciseTimingAllowed(),
+        close = { showReminders = false }, watch = { id -> viewModel.watchReminder(id) { playback.play(it) } }, dismiss = viewModel::dismissReminder,
+        enableNotifications = ::enableNotifications, enableTiming = {
+            if (!openReminderTimingSettings(context)) {
+                showReminders = false
+                viewModel.message("This device manages reminder timing automatically.")
+            }
+        })
+}
+
+fun Playback.playGuide(channel: Channel, programme: Programme?) = play(channel, programme, resume = programme?.current() != true)
+
+@Composable private fun PlayerAnchor(modifier: Modifier, bounds: (IntRect) -> Unit) {
+    Box(modifier.onGloballyPositioned { coordinates ->
+        val position = coordinates.positionInRoot()
+        bounds(IntRect(position.x.roundToInt(), position.y.roundToInt(), position.x.roundToInt() + coordinates.size.width, position.y.roundToInt() + coordinates.size.height))
+    }.background(Color.Black))
+}
+@Composable private fun GuidePreview(player: PlayerLayout, playback: Playback, width: androidx.compose.ui.unit.Dp, bounds: (IntRect) -> Unit, showMenus: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        val wide = maxWidth >= 600.dp
+        val previewWidth = width.coerceAtMost(maxWidth * .52f)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PlayerAnchor(Modifier.width(previewWidth).aspectRatio(16f / 9).clip(RoundedCornerShape(6.dp)), bounds)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                val title = player.playing?.programme?.title ?: player.playing?.item?.name.orEmpty()
+                if (!wide) Text(title, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
+                    if (wide) Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 12.dp))
+                    Button(onClick = playback::fullscreenVideo, contentPadding = PaddingValues(horizontal = 12.dp), modifier = Modifier.height(48.dp).fireTvFocus()) {
+                        Icon(Icons.Outlined.Fullscreen, null, Modifier.size(20.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Full screen", fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+                if (player.fullscreen) TextButton(onClick = showMenus, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.height(48.dp).fireTvFocus()) {
+                    Icon(Icons.AutoMirrored.Outlined.MenuOpen, null, Modifier.size(17.dp)); Spacer(Modifier.width(5.dp)); Text("Show menu", fontSize = 11.sp)
+                }
+                if (wide && !BuildConfig.IS_FIRE_TV) Text("Or double-tap the video", fontSize = 10.sp, color = Muted)
+                if (wide && BuildConfig.IS_FIRE_TV) Text("Hold Back for full screen", fontSize = 10.sp, color = Muted)
+            }
+        }
+    }
+}
+@Composable internal fun NavigationRail(selected: Section, expanded: Boolean, navigate: (Section) -> Unit) {
+    val initialFocus = remember { FocusRequester() }
+    val inputMode = LocalInputModeManager.current
+    val remoteNavigation = if (BuildConfig.IS_FIRE_TV) Modifier.focusProperties {
+        onEnter = {
+            if (requestedFocusDirection == FocusDirection.Left) initialFocus.requestFocus()
+        }
+        onExit = {
+            if (requestedFocusDirection == FocusDirection.Up || requestedFocusDirection == FocusDirection.Down) cancelFocusChange()
+        }
+    }.focusGroup() else Modifier
+    val icons = sectionIcons
+    Column(Modifier.width(if (expanded) 208.dp else 58.dp).fillMaxHeight().then(remoteNavigation).semantics { contentDescription = "Main navigation" }.background(Panel).padding(horizontal = if (expanded) 12.dp else 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.fillMaxWidth().height(78.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center) {
+            if (expanded) Wordmark() else Icon(painterResource(R.drawable.ic_telly_ho_foreground), stringResource(R.string.app_name), tint = Color.Unspecified, modifier = Modifier.size(42.dp))
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Section.entries.filter { it != Section.Settings }.forEach { section -> NavigationItem(section.title, icons.getValue(section), selected == section, expanded, initialFocus) { navigate(section) } }
+        }
+        NavigationItem("Settings", icons.getValue(Section.Settings), selected == Section.Settings, expanded, initialFocus) { navigate(Section.Settings) }
+
+    }
+    LaunchedEffect(Unit) {
+        if (BuildConfig.IS_FIRE_TV) {
+            inputMode.requestInputMode(InputMode.Keyboard)
+            initialFocus.requestFocus()
+        }
+    }
+}
+@Composable private fun NavigationItem(label: String, icon: ImageVector, selected: Boolean, expanded: Boolean, initialFocus: FocusRequester, click: () -> Unit) {
+    val entry = if (BuildConfig.IS_FIRE_TV && selected) Modifier.focusRequester(initialFocus) else Modifier
+    Row(Modifier.fillMaxWidth().height(48.dp).padding(vertical = 3.dp).clip(RoundedCornerShape(7.dp)).background(if (selected) Selection else Color.Transparent).then(entry).fireTvFocus().clickable(onClick = click).padding(horizontal = if (expanded) 12.dp else 0.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center) {
+        Icon(icon, label, tint = if (selected) Mint else Muted, modifier = Modifier.size(21.dp))
+        if (expanded) Text(label, fontSize = 12.sp, color = if (selected) Mint else Foreground, modifier = Modifier.padding(start = 12.dp))
+    }
+}

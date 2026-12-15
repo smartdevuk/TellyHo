@@ -1,0 +1,17 @@
+.gradle
+**/build
+dist
+signing
+local.properties
+*.jks
+*.keystore
+.git
+.kotlin
+.idea
+.env*
+*.pem
+*.p12
+*.apk
+*.aab
+*.log
+artwork
