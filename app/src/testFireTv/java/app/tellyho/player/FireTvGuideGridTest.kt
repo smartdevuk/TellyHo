@@ -181,6 +181,44 @@ class FireTvGuideGridTest {
         assertTrue(played.isEmpty())
     }
 
+    @Test fun scrollingThroughALargeGuideKeepsTheTimeAndTheFocusedChannelOnScreen() {
+        showGuide()
+        val lineup = (1..13_000).map { i -> channels.first().copy(id = "station$i", name = "Station $i", epg = "station$i") }
+        val listings = lineup.take(96).associate { channel ->
+            "test:${channel.epg}" to (0..95).map { i ->
+                val from = start + i * 1_800_000L
+                Programme("test", channel.epg, "${channel.name} show $i", from, from + 1_800_000L)
+            }
+        }
+        compose.runOnIdle {
+            library.value = library.value.copy(items = lineup, programmes = listings, guideEnd = true)
+            tvSession.focusChannel(lineup.first().id, start + 1_800_000L)
+        }
+        fun checkRow(row: Int) {
+            compose.onNodeWithText("Station $row show 1").assertIsFocused().assertIsDisplayed()
+            assertEquals(row - 1, tvSession.row)
+            assertEquals(start + 1_800_000L, tvSession.timeline)
+        }
+        checkRow(1)
+        repeat(8) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        checkRow(9)
+        repeat(48) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        checkRow(57)
+        repeat(32) { press(KeyEvent.KEYCODE_DPAD_UP) }
+        checkRow(25)
+        // Model a 2.5 second hold with the first repeat at 500 ms and 20 repeats per second.
+        val downTime = SystemClock.uptimeMillis()
+        fun dispatch(action: Int, elapsedMs: Long, repeatCount: Int = 0) = compose.runOnIdle {
+            compose.activity.window.decorView.dispatchKeyEvent(
+                dpadEvent(KeyEvent.KEYCODE_DPAD_DOWN, action, downTime, elapsedMs, repeatCount))
+        }
+        dispatch(KeyEvent.ACTION_DOWN, 0)
+        for (repeatCount in 1..41) dispatch(KeyEvent.ACTION_DOWN, 450L + repeatCount * 50L, repeatCount)
+        dispatch(KeyEvent.ACTION_UP, 2520)
+        checkRow(25 + 36)
+        assertTrue(played.isEmpty())
+    }
+
     @Test fun downAtThePageBoundaryContinuesInTheTimelineWhenMoreChannelsArrive() {
         var moreRequests = 0
         showGuide(limit = 2) {
@@ -277,9 +315,9 @@ class FireTvGuideGridTest {
         showGuide()
         repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
         press(KeyEvent.KEYCODE_DPAD_UP)
-        compose.onNodeWithText("Quick filters").assertIsFocused()
-        press(KeyEvent.KEYCODE_DPAD_CENTER)
-        compose.onNodeWithContentDescription("Quick filters").assertIsFocused()
+        compose.onNodeWithText("Favourites").assertIsFocused()
+        press(KeyEvent.KEYCODE_MENU)
+        compose.onNodeWithContentDescription("Quick menu").assertIsFocused()
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithText("Later Channel 1").assertIsFocused()
         press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
@@ -290,11 +328,11 @@ class FireTvGuideGridTest {
         press(KeyEvent.KEYCODE_MEDIA_REWIND)
         compose.onNodeWithText("Later Channel 1").assertIsFocused()
         press(KeyEvent.KEYCODE_MENU)
-        compose.onNodeWithContentDescription("Quick filters").assertIsFocused()
+        compose.onNodeWithContentDescription("Quick menu").assertIsFocused()
         press(KeyEvent.KEYCODE_MENU)
         compose.onNodeWithText("Later Channel 1").assertIsFocused()
         press(KeyEvent.KEYCODE_MENU)
-        repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         assertTrue(fullScreenRestored)
@@ -387,7 +425,7 @@ class FireTvGuideGridTest {
         showGuide()
         repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
         press(KeyEvent.KEYCODE_MENU)
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -473,6 +511,42 @@ class FireTvGuideGridTest {
         assertTrue(played.isEmpty())
     }
 
+    @Test fun heldLeftFromTheFutureFirstReturnsToLiveThenToTheChannel() {
+        showGuide()
+        val clock = System.currentTimeMillis()
+        val hour = 3_600_000L
+        val row = channels[5]
+        val earlier = Programme("test", row.epg, "Earlier", clock - 2 * hour, clock - hour)
+        val live = Programme("test", row.epg, "Current show", clock - hour, clock + hour)
+        val later = Programme("test", row.epg, "Evening news", clock + 7 * hour, clock + 8 * hour)
+        compose.runOnIdle {
+            library.value = library.value.copy(guideAnchor = guideAnchor(clock), guideStart = clock, guideJump = 1,
+                programmes = mapOf("test:${row.epg}" to listOf(earlier, live, later)))
+            tvSession.focusChannel(row.id, later.start)
+        }
+        fun holdLeft() = compose.runOnIdle {
+            val view = compose.activity.window.decorView
+            val key = KeyEvent.KEYCODE_DPAD_LEFT
+            val t = SystemClock.uptimeMillis()
+            val elapsed = ViewConfiguration.getLongPressTimeout() + 10L
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, t))
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, t, elapsed, 1))
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, t, elapsed + 300, 2))
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_UP, t, elapsed + 500))
+        }
+        compose.onNodeWithText("Evening news").assertIsFocused().assertIsDisplayed()
+        holdLeft()
+        compose.onNodeWithText("Current show").assertIsFocused().assertIsDisplayed()
+        holdLeft()
+        compose.onNodeWithContentDescription(row.name).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithText("Earlier").assertIsFocused()
+        holdLeft()
+        compose.onNodeWithContentDescription(row.name).assertIsFocused()
+        assertTrue(played.isEmpty())
+    }
+
     @Test fun menuFromADeepProgrammeTogglesFiltersAndRestoresTheOriginalChannelAndTime() {
         showGuide()
         val favouriteChannel = channels.last()
@@ -486,7 +560,7 @@ class FireTvGuideGridTest {
         repeat(6) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
         compose.onNodeWithText("Later Channel 7").assertIsFocused()
         press(KeyEvent.KEYCODE_MENU)
-        compose.onNodeWithContentDescription("Quick filters").assert(hasStateDescription("Favourites"))
+        compose.onNodeWithContentDescription("Quick menu").assert(hasStateDescription("Favourites"))
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.runOnIdle {
             assertTrue(library.value.filters.favourites)
@@ -495,7 +569,7 @@ class FireTvGuideGridTest {
         compose.onNodeWithText("Later Channel 8").assertIsFocused()
         press(KeyEvent.KEYCODE_MENU)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        compose.onNodeWithContentDescription("Quick filters").assert(hasStateDescription("Catch-up only"))
+        compose.onNodeWithContentDescription("Quick menu").assert(hasStateDescription("Catch-up only"))
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.runOnIdle {
             assertTrue(library.value.filters.favourites && library.value.filters.catchup)
@@ -531,8 +605,8 @@ class FireTvGuideGridTest {
         }
         compose.onNodeWithContentDescription("Channel 4").assertIsFocused()
         press(KeyEvent.KEYCODE_MENU)
-        repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
-        compose.onNodeWithContentDescription("Quick filters").assert(hasStateDescription("Set up favourites"))
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithContentDescription("Quick menu").assert(hasStateDescription("Set up favourites"))
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         assertTrue(setupOpened)
         assertTrue(played.isEmpty())
@@ -586,14 +660,14 @@ class FireTvGuideGridTest {
         assertTrue(played.isEmpty())
     }
 
-    @Test fun aLateFilterResultCannotStealTheQuickFiltersRemoteOrLoseTheSelectedProgramme() {
+    @Test fun aLateFilterResultCannotStealTheQuickMenuRemoteOrLoseTheSelectedProgramme() {
         showGuide()
         repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
         repeat(4) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
         compose.onNodeWithText("Later Channel 5").assertIsFocused()
         press(KeyEvent.KEYCODE_MENU)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        fun catchupSelected() = compose.onNodeWithContentDescription("Quick filters")
+        fun catchupSelected() = compose.onNodeWithContentDescription("Quick menu")
             .assertIsFocused().assert(hasStateDescription("Catch-up only"))
         catchupSelected()
         compose.runOnIdle { library.value = library.value.copy(items = emptyList()) }

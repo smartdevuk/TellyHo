@@ -61,6 +61,18 @@ class FireTvFavouritesTest {
         assertEquals(page.keys + setOf("epg93", "epg95"), kept.keys)
     }
 
+    @Test fun reversingTheGuideCanReuseRecentRowsButNeverStaleOrOutOfWindowRows() {
+        val schedules = (1..48).associate { "channel$it" to listOf(Programme("local", "$it", "Earlier", 1, 5)) }
+        val original = GuideBuffer(0, 100, schedules)
+        val next = (31..62).associate { "channel$it" to emptyList<Programme>() }
+        val buffer = original.withTvRows(0, 100, next, setOf("channel2"))
+        assertEquals(48, buffer.rows.size)
+        assertSame(schedules.getValue("channel1"), buffer.rows.getValue("channel1"))
+        assertFalse("channel2" in buffer.rows)
+        assertTrue(buffer.rows.getValue("channel31").isEmpty())
+        assertEquals(next, buffer.withTvRows(1, 101, next, emptySet()).rows)
+    }
+
     @Test fun picksAcrossSearchesKeepExistingSlotsMissingStationsAndSelectionOrder() {
         store.toggleFavourite(rows[4])
         store.toggleFavourite(rows[0])

@@ -34,7 +34,7 @@ class FireTvGuideSessionTest {
         window.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_UP, time, 10))
     }
 
-    @Test fun backRevealsGroupsThenRailAndRightRestoresTheProgrammeInTheOtherGuide() {
+    @Test fun rightOpensTheFirstChannelAndBackingOutPreservesTheProgrammeInTheOtherGuide() {
         compose.runOnIdle {
             val channels = seedGuide(compose.activity)
             compose.activity.playback.play(channels.first())
@@ -49,11 +49,22 @@ class FireTvGuideSessionTest {
         compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
         compose.runOnIdle { assertSame(player, findPlayer(compose.activity.window.decorView)) }
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithContentDescription("Channel 1 FHD").assertIsFocused()
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithText("Programme 3").assertIsFocused()
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.mainClock.advanceTimeBy(250)
+        compose.waitUntil(10000) { library.state.value.items.size == 2 }
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused().assert(hasStateDescription("Sports"))
+        compose.onNodeWithContentDescription("Channel 7 FHD").assertIsDisplayed()
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithContentDescription("TV guide").assertIsFocused()
+        assertEquals(8, library.state.value.items.size)
+        assertTrue(library.guideDefaults().selectedGroups.isEmpty())
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithText("Programme 3").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -62,6 +73,33 @@ class FireTvGuideSessionTest {
             assertSame(player, findPlayer(compose.activity.window.decorView))
             assertEquals("channel-1", compose.activity.playback.state.value.playing?.item?.id)
         }
+    }
+
+    @Test fun selectCommitsOnlyTheFinalGroupAndRightAfterReopeningStartsOnItsFirstChannel() {
+        compose.runOnIdle { seedGuide(compose.activity) }
+        compose.waitUntil(10000) { library.state.value.items.size == 8 }
+        compose.onNodeWithContentDescription("Channel 5 FHD").performSemanticsAction(SemanticsActions.RequestFocus)
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused().assert(hasStateDescription("All channels"))
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.waitUntil(10000) { library.state.value.items.size == 2 }
+        compose.onNodeWithContentDescription("Channel groups").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Channel 7 FHD").assertIsFocused()
+        compose.mainClock.advanceTimeBy(400)
+        compose.runOnIdle {
+            assertEquals(listOf("channel-7", "channel-8"), library.state.value.items.map { it.id })
+            assertEquals("Sports", library.guideDefaults().category)
+            assertEquals(listOf("Sports"), FireTvGroups.load(library.guidePreferences, "").recent)
+        }
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithContentDescription("Channel 8 FHD").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused().assert(hasStateDescription("Sports"))
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithContentDescription("Channel 7 FHD").assertIsFocused()
+        compose.runOnIdle { assertNull(compose.activity.playback.state.value.playing) }
     }
 
     @Test fun changingHeartsInAllChannelsLeavesTheOtherRowsAndSchedulesInPlace() {

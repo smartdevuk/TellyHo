@@ -41,7 +41,7 @@ class FireTvRemoteSettingsTest {
         assertEquals(FireTvAction.Recent, classic.action(KeyEvent.KEYCODE_DPAD_DOWN))
         assertEquals(FireTvAction.Guide, classic.action(KeyEvent.KEYCODE_MENU))
         val custom = classic.assign(FireTvButton.Left, FireTvAction.Previous)
-            .copy(scrollSpeed = FireTvScrollSpeed.Fast, recentCount = 20, historyDelaySeconds = 0, showHints = false)
+            .copy(scrollSpeed = FireTvScrollSpeed.Fast, recentCount = 20, historyDelaySeconds = 0, showHints = false, guideSounds = false)
         assertEquals("←", custom.buttonLabel(FireTvAction.Previous))
         assertEquals("↓", custom.buttonLabel(FireTvAction.Recent))
         custom.selectPreset(FireTvPreset.Recommended).save(preferences)

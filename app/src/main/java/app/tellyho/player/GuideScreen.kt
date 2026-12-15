@@ -9,14 +9,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
@@ -27,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -34,11 +37,13 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,11 +71,24 @@ import kotlin.math.roundToLong
 
 private data class GuideFetchBand(val firstRow: Int, val lastRow: Int, val offset: Int, val viewport: Int)
 
-// Only the horizontal scroller uses this. The grid keeps vertical focus scrolling, but long
-// programmes spanning several hours must not drag every other row back to their starting time.
+// TV moves the grid in whole rows. A second automatic focus scroll would fight the next key.
 @OptIn(ExperimentalFoundationApi::class)
 private object TvGuideTimeline : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = 0f
+}
+
+private val TvFocus = Color(0xFFF1F6FC)
+private val TvLive = Color(0xFF233041)
+private val TvTile = Color(0xFF18212E)
+private val TvPlaying = Color(0xFF25394A)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable private fun GuideRows(rows: LazyListState, content: LazyListScope.() -> Unit) {
+    if (BuildConfig.IS_FIRE_TV) {
+        CompositionLocalProvider(LocalBringIntoViewSpec provides TvGuideTimeline) {
+            LazyColumn(Modifier.fillMaxSize(), state = rows, content = content)
+        }
+    } else LazyColumn(Modifier.fillMaxSize(), state = rows, content = content)
 }
 
 private fun Modifier.visibleTitle(scroll: ScrollState, left: Float): Modifier =
@@ -95,13 +113,43 @@ private fun Modifier.visibleClock(scroll: ScrollState, left: Float, nowOffset: F
         }
     }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable private fun GuideTimeline(scroll: ScrollState, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
     if (BuildConfig.IS_FIRE_TV) {
-        CompositionLocalProvider(LocalBringIntoViewSpec provides TvGuideTimeline) {
-            Box(modifier.horizontalScroll(scroll), content = content)
-        }
+        // The header owns the scroll position. TV rows only place their visible window, so a
+        // channel entering the list doesn't need another scrollable or mutate the header's bounds.
+        Box(modifier.fillMaxHeight().clipToBounds().layout { measurable, constraints ->
+            val row = measurable.measure(constraints.copy(minWidth = 0, maxWidth = androidx.compose.ui.unit.Constraints.Infinity))
+            layout(constraints.maxWidth, row.height) { row.place(-scroll.value, 0) }
+        }, content = content)
     } else Box(modifier.horizontalScroll(scroll), content = content)
+}
+
+@Composable private fun TvProgramme(
+    label: String, live: Boolean, empty: Boolean, reminder: Boolean, size: GuideSize,
+    scroll: ScrollState, left: Float, width: Float, modifier: Modifier, click: () -> Unit, hold: (() -> Unit)?,
+) {
+    // The key handler owns the cursor. Moving it between rows changes paint only, including
+    // the text colour. Keep the same font metrics to avoid rewrapping the title on every move.
+    var focused by remember { mutableStateOf(false) }
+    val fontSize = if (empty) 12 else maxOf(size.titleSize, 13)
+    val style = LocalTextStyle.current.copy(fontSize = fontSize.sp, lineHeight = (fontSize + 3).sp,
+        fontWeight = if (live) FontWeight.SemiBold else FontWeight.Medium)
+    val tile = Modifier.offset(x = left.dp).width(width.dp).padding(1.dp).fillMaxHeight().drawBehind {
+        drawRoundRect(if (focused) TvFocus else if (live) TvLive else TvTile, cornerRadius = CornerRadius(4.dp.toPx()))
+    }.then(modifier).focusProperties { canFocus = true }.onFocusChanged { focused = it.isFocused }
+        .combinedClickable(onClick = click, onLongClick = hold, onLongClickLabel = "Programme options")
+    val title = Modifier.visibleTitle(scroll, left).padding(horizontal = 7.dp, vertical = 1.dp)
+    @Composable fun name(modifier: Modifier) {
+        BasicText(label, modifier, style = style, maxLines = if (size == GuideSize.Compact) 1 else 2,
+            overflow = TextOverflow.Ellipsis, color = { if (focused) Background else if (empty) Muted else Foreground })
+    }
+    Box(tile, contentAlignment = Alignment.CenterStart) {
+        if (!reminder) name(title)
+        else Row(title, verticalAlignment = Alignment.CenterVertically) {
+            name(Modifier.weight(1f))
+            Icon(Icons.Outlined.NotificationsActive, "Reminder set", tint = if (focused) Background else Mint, modifier = Modifier.size(13.dp))
+        }
+    }
 }
 
 private enum class GuideSize(val label: String, val normalHeight: Int, val landscapeHeight: Int, val titleSize: Int) {
@@ -213,7 +261,8 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                            fromStart: (Channel, Programme) -> Unit = { channel, programme -> play(channel, programme) },
                            tvSession: FireTvGuideSession? = null, returnToVideo: (() -> Unit)? = null,
                            playingProgramme: Programme? = null, openMainMenu: (() -> Unit)? = null,
-                           setupFavourites: (() -> Unit)? = null, externalGroups: Boolean = false) {
+                           setupFavourites: (() -> Unit)? = null, externalGroups: Boolean = false,
+                           reorderFavourites: (() -> Unit)? = null) {
     val window = LocalWindowInfo.current.containerSize
     val windowWidth = with(LocalDensity.current) { window.width.toDp() }
     val windowHeight = with(LocalDensity.current) { window.height.toDp() }
@@ -331,7 +380,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         }
     }
     val toolbar = remember { FocusRequester() }
-    val quickFilters = remember { FocusRequester() }
+    val quickMenu = remember { FocusRequester() }
     val panelOpen = session != null && (session.tools || groupPanel)
     GuideSurface(modifier, session != null, menuKey, panel = {
         if (session != null && settings != null && panelOpen && !(groupPanel && externalGroups)) {
@@ -351,6 +400,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     dismiss()
                     when (action) {
                         GuideTool.Setup -> setupFavourites?.invoke()
+                        GuideTool.Reorder -> reorderFavourites?.invoke()
                         GuideTool.Favourites -> toggleFavourites()
                         GuideTool.Catchup -> { filter { it.copy(catchup = !it.catchup) }; session.focusGrid() }
                         GuideTool.ClearSearch -> { filter { it.copy(search = "") }; session.focusGrid() }
@@ -368,7 +418,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
         }
     }) {
         if (session != null) {
-            FireTvGuideBar(state, settings?.showHints == true, session, toolbar, quickFilters,
+            FireTvGuideBar(state, settings?.showHints == true, session, toolbar, quickMenu,
                 toggleFavourites = ::toggleFavourites, toggleCatchup = { filter { it.copy(catchup = !it.catchup) } },
                 openGroups = session::openGroups, clear = { filter { it.copy(search = "") } },
                 gridAvailable = !changingGroup && state.items.isNotEmpty(), panelOpen = panelOpen)
@@ -410,7 +460,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
             QuietEmpty(if (noFavourites) "Keep your channels close." else "No matching channels.",
                 when {
                     session != null && state.filters.catchup -> "Press Menu to turn off Catch-up only or choose another group."
-                    session != null -> "Press Menu for quick filters and channel groups."
+                    session != null -> "Press Menu for the Quick menu and channel groups."
                     noFavourites -> "Hold a channel icon to add it to your favourites."
                     else -> "Try another group or clear the filters."
                 },
@@ -445,8 +495,11 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
             val locale = Locale.getDefault(Locale.Category.FORMAT)
             val timeFormat = remember(zone, locale) { DateTimeFormatter.ofPattern("HH:mm", locale).withZone(zone) }
             val scope = rememberCoroutineScope()
-            val remote = if (session != null && settings != null) remember(fullscreen, session) {
-                FireTvGuideNavigation(scope, session, settings.scrollSpeed)
+            val view = LocalView.current
+            val remote = if (session != null && settings != null) remember(fullscreen, session, view, settings) {
+                FireTvGuideNavigation(scope, session, settings.scrollSpeed) {
+                    if (settings.guideSounds) view.playSoundEffect(android.view.SoundEffectConstants.CLICK)
+                }
             } else null
             fun schedule(channel: Channel): List<Programme> =
                 state.guideListings(channel).filter {
@@ -470,30 +523,43 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     if (!session.tools && !groupPanel) remote.channelsChanged(state.items, state.guideEnd, pageError != state.guidePageError)
                     pageError = state.guidePageError
                 }
-                LaunchedEffect(remote, state.items, state.programmes, state.guideBuffer, now) {
+                LaunchedEffect(remote, state.items, state.programmes, state.guideBuffer, now, groupPanel) {
+                    if (groupPanel) return@LaunchedEffect
                     snapshotFlow { remote.position }.collect { position ->
                         val index = remote.rowOf(state.items, position?.channelId)
                         val channel = state.items.getOrNull(index) ?: return@collect
                         session.row = index
-                        val programme = if (position?.time != null) remote.resolve(schedule(channel), position)
-                            else schedule(channel).firstOrNull { it.current(now) }
+                        val listings = state.guideListings(channel)
+                        val programme = if (position?.time != null) remote.resolve(listings, position)
+                            else listings.firstOrNull { it.current(now) }
                         session.highlighted = channel to programme
                     }
                 }
             }
+            fun revealRow(index: Int): Boolean {
+                val layout = rows.layoutInfo
+                val visible = layout.visibleItemsInfo
+                val first = visible.firstOrNull() ?: return false
+                val row = visible.getOrNull(index - first.index)
+                if (row != null && row.offset >= layout.viewportStartOffset && row.offset + row.size <= layout.viewportEndOffset) return true
+                if (index < 0) return false
+                val count = ((layout.viewportEndOffset - layout.viewportStartOffset) / first.size.coerceAtLeast(1)).coerceAtLeast(1)
+                val start = if (index in (first.index + 1)..(visible.last().index + 1))
+                    (index + 1 - count).coerceAtLeast(0) else index
+                // The key handler and pending-focus observer can run before the next layout.
+                if (rows.firstVisibleItemIndex != start || rows.firstVisibleItemScrollOffset != 0) {
+                    rows.requestScrollToItem(start)
+                }
+                return false
+            }
             LaunchedEffect(remote, rows, state.items, rowHeight, density) {
                 if (remote == null) return@LaunchedEffect
-                snapshotFlow { remote.pending?.channelId }.collectLatest { channelId ->
-                    if (channelId == null) return@collectLatest
+                snapshotFlow { remote.pending?.channelId }.collect { channelId ->
+                    if (channelId == null) return@collect
                     val index = remote.rowOf(state.items, channelId)
-                    val visible = rows.layoutInfo.visibleItemsInfo
-                    if (index >= 0 && visible.none { it.key == channelId }) {
-                        remote.parkFocus()
-                        when (index) {
-                            visible.lastOrNull()?.index?.plus(1) -> rows.scrollBy(rowHeight.value * density)
-                            visible.firstOrNull()?.index?.minus(1) -> rows.scrollBy(-rowHeight.value * density)
-                            else -> rows.scrollToItem(index)
-                        }
+                    if (index >= 0) {
+                        if (rows.layoutInfo.visibleItemsInfo.none { it.key == channelId }) remote.parkFocus()
+                        revealRow(index)
                     }
                 }
             }
@@ -505,7 +571,8 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     currentTime(anchor + (position * 60_000.0 / pixelsPerMinute).roundToLong())
                 }
             }
-            LaunchedEffect(rows, scroll, state.items) {
+            LaunchedEffect(rows, scroll, state.items, groupPanel) {
+                if (groupPanel) return@LaunchedEffect
                 // Local reads can follow a fling. Keep provider requests on their separate, settled path below.
                 val rowBandSize = 4
                 snapshotFlow {
@@ -520,7 +587,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     val last = minOf((band.lastRow + 1) * rowBandSize - 1, state.items.lastIndex)
                     val channels = buildList {
                         addAll(state.items.subList(first, last + 1))
-                        for (distance in 1..5) {
+                        for (distance in 1..(if (remote != null) 9 else 5)) {
                             state.items.getOrNull(last + distance)?.let(::add)
                             state.items.getOrNull(first - distance)?.let(::add)
                         }
@@ -531,9 +598,9 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                 }
             }
             var fetching by remember(rows, scroll, state.items) { mutableStateOf(emptySet<String>()) }
-            LaunchedEffect(rows, scroll, state.items) {
+            LaunchedEffect(rows, scroll, state.items, groupPanel) {
+                if (groupPanel) return@LaunchedEffect
                 val fireTv = remote != null
-                val rowBandSize = if (fireTv) 4 else 1
                 snapshotFlow {
                     val visible = rows.layoutInfo.visibleItemsInfo
                     if (scroll.viewportSize == 0 || visible.isEmpty() ||
@@ -541,12 +608,12 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     // A filter change can reuse the same row indices before the new channels are laid out.
                     if (visible.first().index >= state.items.size ||
                         visible.any { it.index < state.items.size && state.items[it.index].id != it.key }) return@snapshotFlow null
-                    // On TV, successive D-pad repeats within a band can share one in-flight request.
+                    // Reset the provider delay on each row change. Only local reads follow a held D-pad.
                     val offset = if (fireTv) (scroll.value / (15 * pixelsPerMinute)).toInt() else scroll.value
-                    GuideFetchBand(visible.first().index / rowBandSize, visible.last().index / rowBandSize, offset, scroll.viewportSize)
+                    GuideFetchBand(visible.first().index, visible.last().index, offset, scroll.viewportSize)
                 }.collectLatest { band ->
                     if (band == null) return@collectLatest
-                    if (!fireTv) delay(400)
+                    delay(if (fireTv) 260 else 400)
                     val visible = rows.layoutInfo.visibleItemsInfo.filter { row ->
                         state.items.getOrNull(row.index)?.id == row.key
                     }
@@ -561,10 +628,11 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     val bandDuration = if (fireTv) 15 * 60_000L else 0L
                     val start = anchor + if (fireTv) band.offset * bandDuration else (band.offset * 60_000.0 / pixelsPerMinute).roundToLong()
                     val end = start + bandDuration + (band.viewport * 60_000.0 / pixelsPerMinute).roundToLong()
-                    val target = channels.take(24)
-                    fetching = target.filter { !fireTv || it.epg.isNotBlank() && state.sources.any { source ->
+                    val target = if (fireTv) channels.filter { it.epg.isNotBlank() && state.sources.any { source ->
                         source.id == it.sourceId && source.type == "xtream"
-                    } }.mapTo(mutableSetOf()) { it.id }
+                    } }.take(24) else channels.take(24)
+                    if (target.isEmpty()) return@collectLatest
+                    fetching = target.mapTo(mutableSetOf()) { it.id }
                     try {
                         extendVisibleGuide(target, start, end)
                     } finally {
@@ -577,12 +645,13 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                 val pageSize = ((layout.viewportEndOffset - layout.viewportStartOffset) / (rowHeight.value * density)).toInt().coerceAtLeast(1)
                 remote.key(it, state.items, entryTime(), timelineEnd, !state.guideEnd && state.items.size >= state.filters.limit,
                     pageSize, ::schedule, more, { session?.openGroups() },
-                    { if (session?.inTimeline == true) quickFilters.requestFocus() else toolbar.requestFocus() }, ::choose)
+                    { toolbar.requestFocus() }, ::choose, ::revealRow, ::jump)
             }
             val nowOffset = ((now - anchor) / 60_000f * minuteWidth)
-            Column(Modifier.weight(1f).then(gridKeys).semantics { contentDescription = "TV guide grid" }.border(1.dp, Line, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))) {
+            val frame = if (remote == null) Modifier.border(1.dp, Line, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)) else Modifier.background(Background)
+            Column(Modifier.weight(1f).then(gridKeys).semantics { contentDescription = "TV guide grid" }.then(frame)) {
                 Row(Modifier.fillMaxWidth().height(if (remote != null) 23.dp else if (compact) 29.dp else 33.dp).background(Panel)) {
-                    Box(Modifier.width(channelWidth).fillMaxHeight().border(width = 1.dp, color = Line), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.width(channelWidth).fillMaxHeight().then(if (remote == null) Modifier.border(width = 1.dp, color = Line) else Modifier), contentAlignment = Alignment.CenterStart) {
                         if (remote != null) {
                             Spacer(Modifier.size(1.dp).clearAndSetSemantics {}.then(remote.parkingTarget()))
                             val date by remember(scroll, anchor, pixelsPerMinute, locale, zone, now, session) {
@@ -616,16 +685,19 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                         }
                     }
                 }
-                LazyColumn(Modifier.fillMaxSize(), state = rows) {
+                GuideRows(rows) {
                     itemsIndexed(state.items, key = { _, channel -> channel.id }) { _, channel ->
-                        val listings = state.guideListings(channel)
+                        val listings = if (remote == null) state.guideListings(channel) else {
+                            val key = "${channel.sourceId}:${channel.epg}"
+                            remember(key, state.programmes[key], state.guideBuffer.rows[key]) { state.guideListings(channel) }
+                        }
                         val programmes = remember(listings, anchor) { listings.filter { it.end > anchor && it.start < timelineEnd && it.end > it.start } }
                         val rowDestination by remember(remote, channel.id) {
-                            derivedStateOf { remote?.pending?.takeIf { it.channelId == channel.id } }
+                            derivedStateOf(structuralEqualityPolicy()) { remote?.pending?.takeIf { it.channelId == channel.id } }
                         }
                         val requestedSlot = rowDestination?.takeIf { it.time != null }
                         var retainedSlot by remember(remote, scroll) {
-                            mutableStateOf(remote?.let { GuidePosition(channel.id, entryTime()) })
+                            mutableStateOf(remote?.let { GuidePosition(channel.id, it.position?.time ?: entryTime()) })
                         }
                         if (requestedSlot != null && retainedSlot != requestedSlot) SideEffect { retainedSlot = requestedSlot }
                         val slot = requestedSlot ?: retainedSlot
@@ -663,12 +735,15 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                             }
                         }
                         val channelFocusState = if (remote != null) remember { mutableStateOf(false) } else null
-                        val channelFocused = channelFocusState?.value == true
                         val channelFocus = if (channelFocusState == null) Modifier else Modifier
-                            .padding(1.dp).clip(RoundedCornerShape(6.dp))
-                            .background(if (channelFocused) Mint else Color.Transparent)
+                            .padding(1.dp)
+                            .drawBehind {
+                                drawRoundRect(if (channelFocusState.value) TvFocus else if (channel.id == playingId) TvPlaying else Panel,
+                                    cornerRadius = CornerRadius(4.dp.toPx()))
+                            }
                             .focusProperties { canFocus = true }.onFocusChanged { channelFocusState.value = it.isFocused }
-                        Row(Modifier.fillMaxWidth().height(rowHeight).background(if (channel.id == playingId) Selection else Panel).border(.5.dp, Line)) {
+                        val rowSurface = if (remote != null) Modifier else Modifier.background(if (channel.id == playingId) Selection else Panel).border(.5.dp, Line)
+                        Row(Modifier.fillMaxWidth().height(rowHeight).then(rowSurface)) {
                             Row(Modifier.width(channelWidth).fillMaxHeight().semantics { contentDescription = channel.name; stateDescription = if (channel.favourite) "Favourite" else "Not a favourite" }
                                 .then(remote?.cell(channel.id, false, null, null, rowDestination?.takeIf { it.time == null }) ?: Modifier)
                                 .then(channelFocus)
@@ -681,11 +756,12 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                                     if (channel.favourite) Icon(Icons.Outlined.Favorite, null, tint = Mint, modifier = Modifier.size(12.dp).align(Alignment.TopEnd).background(Panel, RoundedCornerShape(3.dp)))
                                 }
                                 if (remote != null) {
-                                    Text(channel.name, Modifier.weight(1f).padding(start = 7.dp),
-                                        fontSize = if (size == GuideSize.Comfortable) 14.sp else 12.sp,
+                                    BasicText(channel.name, Modifier.weight(1f).padding(start = 7.dp),
+                                        style = LocalTextStyle.current.copy(fontSize = if (size == GuideSize.Comfortable) 14.sp else 12.sp,
+                                            fontWeight = FontWeight.SemiBold, lineHeight = 14.sp),
                                         maxLines = if (size == GuideSize.Compact) 1 else 2,
-                                        color = if (channelFocused) Background else if (channel.id == playingId) Mint else Foreground,
-                                        fontWeight = FontWeight.SemiBold, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
+                                        color = { if (channelFocusState?.value == true) Background else if (channel.id == playingId) Mint else Foreground },
+                                        overflow = TextOverflow.Ellipsis)
                                 } else if (channelWidth > 70.dp) {
                                     Column(Modifier.weight(1f).padding(start = 7.dp)) {
                                         Text(channel.name, fontSize = if (size == GuideSize.Comfortable) 13.sp else 11.sp, maxLines = if (quickRows) 1 else 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
@@ -703,38 +779,34 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                                         val right = ((until - anchor) / 60_000f * minuteWidth).coerceAtMost(timelineWidth)
                                         val width = if (programme == null) (right - left).coerceIn(1f, 140f) else (right - left).coerceAtLeast(1f)
                                         val live = programme?.current(now) == true
-                                        val shape = RoundedCornerShape(if (remote == null) 7.dp else 5.dp)
-                                        val focusState = if (remote != null) remember { mutableStateOf(false) } else null
-                                        val focused = focusState?.value == true
-                                        val focus = if (focusState == null) Modifier else Modifier
-                                            .focusProperties { canFocus = true }.onFocusChanged { focusState.value = it.isFocused }
-                                        val tile = when {
-                                            focused -> Mint
-                                            live -> Selection
-                                            else -> Tile
+                                        if (remote != null) {
+                                            val x = if (programme != null) left else ((at - anchor) / 60_000f * minuteWidth)
+                                                .coerceIn(left, (right - width).coerceAtLeast(left))
+                                            TvProgramme(programme?.title ?: if (channel.id in fetching) "Loading listings…" else "No programme information",
+                                                live, programme == null, programme != null && state.reminders.any { it.matches(channel, programme) },
+                                                size, scroll, x, width, remote.cell(channel.id, true, programme, selected,
+                                                    requestedSlot?.takeIf { selected != null }),
+                                                click = { choose(channel, programme, true, false) },
+                                                hold = programme?.let { { programmeMenu = channel to it } })
+                                            return
                                         }
-                                        // This node keeps native focus when a selected gap fills or its show is replaced.
+                                        val shape = RoundedCornerShape(7.dp)
                                         Box(Modifier.offset {
                                             val x = if (programme != null) left.dp.roundToPx() else ((at - anchor) / 60_000.0 * pixelsPerMinute).roundToInt().coerceIn(
                                                 left.dp.roundToPx(), (right - width).dp.roundToPx().coerceAtLeast(left.dp.roundToPx()))
                                             IntOffset(x, 0)
-                                        }.width(width.dp).padding(if (remote == null) 2.dp else 1.dp).fillMaxHeight().clip(shape)
-                                            .background(tile)
-                                            .drawBehind {
-                                                if (live) {
-                                                    val bar = 2.dp.toPx()
-                                                    val progress = ((nowOffset - left) / width).coerceIn(0f, 1f)
-                                                    drawRect(if (focused) Background.copy(alpha = .55f) else Mint.copy(alpha = .78f),
-                                                        androidx.compose.ui.geometry.Offset(0f, this.size.height - bar),
-                                                        androidx.compose.ui.geometry.Size(this.size.width * progress, bar))
-                                                }
-                                            }
-                                            .border(.5.dp, if (focused) Mint else if (live) Mint.copy(alpha = .35f) else Line, shape)
-                                            .then(remote?.cell(channel.id, true, programme, selected, requestedSlot?.takeIf { selected != null }) ?: Modifier)
-                                            .then(focus)
+                                        }.width(width.dp).padding(2.dp).fillMaxHeight().clip(shape)
+                                                .background(if (live) Selection else Tile).drawBehind {
+                                                    if (live) {
+                                                        val bar = 2.dp.toPx()
+                                                        val progress = ((nowOffset - left) / width).coerceIn(0f, 1f)
+                                                        drawRect(Mint.copy(alpha = .78f),
+                                                            androidx.compose.ui.geometry.Offset(0f, this.size.height - bar),
+                                                            androidx.compose.ui.geometry.Size(this.size.width * progress, bar))
+                                                    }
+                                                }.border(.5.dp, if (live) Mint.copy(alpha = .35f) else Line, shape)
                                             .combinedClickable(onClick = {
-                                                if (remote != null) choose(channel, programme, true, false)
-                                                else if (programme != null && programme.start > now) programmeMenu = channel to programme
+                                                if (programme != null && programme.start > now) programmeMenu = channel to programme
                                                 else play(channel, programme?.takeIf { it.end <= now && Catchup.available(channel, it, now) })
                                             }, onLongClick = programme?.let {
                                                 { programmeMenu = channel to it }
@@ -742,22 +814,16 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                                             // Translate only the label during a fling. Cell boundaries, time and focus remain anchored.
                                             if (programme == null) {
                                                 val message = if (channel.id in fetching) "Loading listings…" else "No programme information"
-                                                if (remote == null) Text(message, color = Muted, fontSize = 10.sp,
-                                                    modifier = Modifier.padding(horizontal = 7.dp))
-                                                else Text(message, color = if (focused) Background else Muted, fontSize = 12.sp,
-                                                    maxLines = 2, lineHeight = 14.sp, overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(horizontal = 7.dp))
-                                            } else Column((if (remote != null) Modifier.visibleTitle(scroll, left) else Modifier.offset {
+                                                Text(message, color = Muted, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 7.dp))
+                                            } else Column(Modifier.offset {
                                                 IntOffset((scroll.value - left.dp.roundToPx()).coerceAtLeast(0), 0)
-                                            }.widthIn(max = labelWidth)).padding(horizontal = 7.dp, vertical = if (remote != null) 1.dp else 3.dp),
+                                            }.widthIn(max = labelWidth).padding(horizontal = 7.dp, vertical = 3.dp),
                                                 verticalArrangement = Arrangement.Center) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    val fontSize = if (remote != null) maxOf(size.titleSize, 13) else size.titleSize
-                                                    val lines = if (remote != null && size != GuideSize.Compact) 2 else if (quickRows) 1 else 2
-                                                    Text(programme.title, fontSize = fontSize.sp, color = if (focused) Background else Foreground,
-                                                        fontWeight = if (focused || live) FontWeight.SemiBold else FontWeight.Medium, maxLines = lines,
-                                                        lineHeight = (fontSize + 3).sp, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                                    if (state.reminders.any { it.matches(channel, programme) }) Icon(Icons.Outlined.NotificationsActive, "Reminder set", tint = if (focused) Background else Mint, modifier = Modifier.size(13.dp))
+                                                    Text(programme.title, fontSize = size.titleSize.sp, color = Foreground,
+                                                        fontWeight = if (live) FontWeight.SemiBold else FontWeight.Medium, maxLines = if (quickRows) 1 else 2,
+                                                        lineHeight = (size.titleSize + 3).sp, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                                    if (state.reminders.any { it.matches(channel, programme) }) Icon(Icons.Outlined.NotificationsActive, "Reminder set", tint = Mint, modifier = Modifier.size(13.dp))
                                                 }
                                                 if (!quickRows) {
                                                     val times = remember(programme.start, programme.end, timeFormat) {
@@ -787,7 +853,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                                             if (source != null && !pending && !BuildConfig.IS_FIRE_TV) SmallIcon(Icons.Outlined.Refresh, "Refresh ${source.name} listings", tint = Mint) { refresh(source) }
                                         }
                                     }
-                                    if (nowOffset >= 0 && nowOffset < timelineWidth) Box(Modifier.offset(x = nowOffset.dp).width(1.dp).fillMaxHeight().background(Mint.copy(alpha = if (remote != null) .3f else .5f)))
+                                    if (nowOffset >= 0 && nowOffset < timelineWidth) Box(Modifier.offset(x = nowOffset.dp).width(1.dp).fillMaxHeight().background(Mint.copy(alpha = .5f)))
                                 }
                             }
                         }

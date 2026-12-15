@@ -2,6 +2,7 @@ package app.tellyho.player
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
@@ -35,16 +36,57 @@ class FireTvFavouriteSetupTest {
 
     private fun openEmptyGuide() {
         compose.runOnIdle { resetGuidePreferences(compose.activity); seedGuide(compose.activity) }
-        compose.waitUntil(10000) { library.state.value.items.size == 8 }
+        compose.waitUntil(10000) { library.state.value.let { !it.loading && it.items.size == 8 } }
+        assertFalse(library.state.value.hasTvFavourites)
+        assertFalse(library.state.value.filters.favourites)
         compose.onNodeWithContentDescription("Channel 1 FHD").assertIsFocused()
-        compose.runOnIdle {
+        fun press(key: Int) = compose.runOnIdle {
             val view = compose.activity.window.decorView
-            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MENU))
-            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU))
+            val time = SystemClock.uptimeMillis()
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, time))
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_UP, time, 10))
         }
-        compose.onNodeWithContentDescription("Quick filters").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        press(KeyEvent.KEYCODE_MENU)
+        compose.onNodeWithContentDescription("Quick menu").assertIsFocused().assert(hasStateDescription("Favourites"))
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithContentDescription("Quick menu").assertDoesNotExist()
         compose.waitUntil(10000) { compose.onAllNodes(hasStateDescription("Channel 1 FHD")).fetchSemanticsNodes().isNotEmpty() }
         editor.assertIsFocused()
+    }
+
+    @Test fun quickMenuOpensTheHighlightedFavouriteAndBackCancelsOnlyTheCurrentMove() {
+        compose.runOnIdle { resetGuidePreferences(compose.activity); seedGuide(compose.activity) }
+        compose.waitUntil(10000) { library.state.value.items.size == 8 }
+        compose.runOnIdle {
+            library.state.value.items.take(4).forEach { library.repository.store.toggleFavourite(it) }
+            library.filter { it.copy(favourites = true) }
+        }
+        compose.waitUntil(10000) { library.state.value.items.size == 4 && library.state.value.filters.favourites }
+        compose.onNodeWithContentDescription("Channel 1 FHD").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        compose.onNodeWithContentDescription("Channel 2 FHD").assertIsFocused().performKeyInput { pressKey(Key.Menu) }
+        val menu = compose.onNodeWithContentDescription("Quick menu")
+        menu.assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        menu.assert(hasStateDescription("Set up favourites")).performKeyInput { pressKey(Key.DirectionRight) }
+        menu.assert(hasStateDescription("Reorder favourites")).performKeyInput { pressKey(Key.DirectionCenter) }
+        val order = compose.onNodeWithContentDescription("Favourite order")
+        compose.waitUntil(10000) { compose.onAllNodesWithContentDescription("Favourite order").fetchSemanticsNodes().isNotEmpty() }
+        order.assertIsFocused().assert(hasStateDescription("Channel 2 FHD")).performKeyInput { pressKey(Key.DirectionCenter) }
+        order.performKeyInput { pressKey(Key.DirectionUp) }
+        compose.onNodeWithText("Back  Cancel move").assertIsDisplayed()
+        order.performKeyInput { pressKey(Key.Back) }
+        order.assertIsFocused().assert(hasStateDescription("Channel 2 FHD"))
+        assertEquals(listOf("channel-1", "channel-2", "channel-3", "channel-4"), library.repository.store.favourites().map { it.itemId })
+
+        order.performKeyInput { pressKey(Key.DirectionCenter) }
+        order.performKeyInput { pressKey(Key.DirectionDown) }
+        order.performKeyInput { pressKey(Key.DirectionCenter) }
+        compose.waitUntil(10000) { library.state.value.items.getOrNull(2)?.id == "channel-2" }
+        compose.onNodeWithText("Order saved").assertIsDisplayed()
+        order.performKeyInput { pressKey(Key.Back) }
+        order.assertDoesNotExist()
+        compose.onNodeWithContentDescription("Channel 2 FHD").assertIsFocused()
+        assertEquals(listOf("channel-1", "channel-3", "channel-2", "channel-4"), library.repository.store.favourites().map { it.itemId })
+        assertNull(compose.activity.playback.state.value.playing)
     }
 
     @Test fun selectAcrossGroupsThenViewFavouritesKeepsTheChosenOrderAndNeverTunes() {

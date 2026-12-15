@@ -27,8 +27,8 @@ android {
         create("fireTv") {
             dimension = "device"
             minSdk = 25
-            versionCode = 29
-            versionName = "0.11.3"
+            versionCode = 30
+            versionName = "0.11.4"
             buildConfigField("boolean", "IS_FIRE_TV", "true")
             buildConfigField("boolean", "FIRE_TV_PREVIEW", "true")
         }

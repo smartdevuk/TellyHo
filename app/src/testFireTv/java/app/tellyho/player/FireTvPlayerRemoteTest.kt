@@ -321,7 +321,7 @@ class FireTvGuideRemoteTest {
         resetGuidePreferences(compose.activity)
     } }
 
-    @Test fun groupsShareTheScreenWithTheOriginalPlayerAndReturnToTheSameRow() {
+    @Test fun groupsPreviewBesideTheOriginalPlayerAndRightOpensTheHighlightedGroup() {
         val activity = compose.activity
         val store = activity.library.repository.store
         val names = listOf("North Star", "Pacific Sport", "Vista", "World Report", "Arc Cinema", "Wild Planet",
@@ -374,29 +374,48 @@ class FireTvGuideRemoteTest {
         }
         press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
         compose.onNodeWithContentDescription("Channel groups").assert(!hasStateDescription("All channels"))
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        compose.onNode(hasText(titles.first()) and isFocused()).assertIsDisplayed()
+        press(KeyEvent.KEYCODE_MEDIA_REWIND)
+        compose.onNodeWithContentDescription("Channel groups").assert(hasStateDescription("All channels"))
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.mainClock.advanceTimeBy(250)
+        compose.waitUntil(10000) {
+            compose.waitForIdle()
+            activity.library.state.value.items.size == 6
+        }
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused().assert(hasStateDescription("Entertainment"))
+        compose.onNodeWithContentDescription(names[6]).assertDoesNotExist()
         compose.runOnIdle {
+            assertTrue(activity.library.guideDefaults().selectedGroups.isEmpty())
             assertSame(video, findPlayer(activity.window.decorView))
+            captureApp(activity, "fire-tv-guide-group-preview")
+        }
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithContentDescription("Channel groups").assertDoesNotExist()
+        compose.onNodeWithContentDescription(names.first()).assertIsFocused().assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("Entertainment", activity.library.guideDefaults().category)
+            assertSame(video, findPlayer(activity.window.decorView))
+            assertEquals("channel-1", activity.playback.state.value.playing?.item?.id)
             val position = IntArray(2)
             video.getLocationInWindow(position)
             assertTrue(position[0] < 25)
             activity.playback.stop()
         }
-        compose.onNode(hasText(titles.first()) and isFocused()).assertIsDisplayed()
+        compose.onNodeWithContentDescription(names.first()).assertIsFocused()
         press(KeyEvent.KEYCODE_BACK)
-        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused().assert(hasStateDescription("Entertainment"))
         compose.waitUntil(5000) { compose.onAllNodesWithText("240").fetchSemanticsNodes().isNotEmpty() }
         compose.runOnIdle { captureApp(activity, "fire-tv-guide-drawer") }
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithContentDescription("Channel groups").assert(hasStateDescription("Entertainment"))
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithContentDescription("Channel groups").assert(hasStateDescription("All channels"))
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.waitUntil(10000) {
             compose.waitForIdle()
-            activity.library.state.value.items.size == 6
+            activity.library.state.value.items.size >= 120
         }
-        assertEquals("Entertainment", activity.library.state.value.filters.category)
+        assertEquals("", activity.library.state.value.filters.category)
         compose.onNodeWithContentDescription("Channel groups").assertDoesNotExist()
+        compose.onNodeWithContentDescription(names.first()).assertIsFocused()
         compose.onNodeWithContentDescription("TV guide grid").assertIsDisplayed()
     }
 

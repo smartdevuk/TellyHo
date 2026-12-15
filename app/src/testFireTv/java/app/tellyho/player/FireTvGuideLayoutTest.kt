@@ -77,7 +77,8 @@ class FireTvGuideLayoutTest {
         val starred = channels.single { it.favourite }
         val saved = Favourite(sourceId = starred.sourceId, name = starred.name, epg = starred.epg, preferredKey = starred.key,
             quality = "HD", catchup = false, order = 0, itemId = starred.id, channel = starred)
-        val library = LibraryState(section = Section.Guide, items = channels, categories = groups, favourites = listOf(saved),
+        val library = LibraryState(section = Section.Guide, items = channels, categories = groups,
+            favourites = listOf(saved, saved.copy(id = "extra", itemId = channels[2].id, channel = channels[2])),
             filters = Filters(favourites = false, category = groups[80]), guideStart = hour, programmes = programmes)
         compose.setContent {
             val input = LocalInputModeManager.current
@@ -85,7 +86,7 @@ class FireTvGuideLayoutTest {
             TellyHoTheme {
                 Box(Modifier.fillMaxSize().padding(start = when {
                     narrow.value -> 395.dp
-                    preview.value -> 68.dp
+                    preview.value -> 10.dp
                     else -> 10.dp
                 }, end = 10.dp, top = if (preview.value) 155.dp else 10.dp, bottom = 10.dp)) {
                     GuideScreen(library, preview.value, {}, { _, _ -> error("Unexpected tune") }, {}, {}, {},
@@ -108,27 +109,27 @@ class FireTvGuideLayoutTest {
         val range = timeline.config[androidx.compose.ui.semantics.SemanticsProperties.HorizontalScrollAxisRange]
         val span = timeline.size.width * 48f * 60 / (range.maxValue() + timeline.size.width)
         assertTrue("Guide spans $span minutes", span in 116f..135f)
-        compose.onNodeWithText("Quick filters").assertIsDisplayed()
+        compose.onNodeWithText("Quick menu").assertIsDisplayed()
         capture("channels")
         press(KeyEvent.KEYCODE_MENU)
-        compose.onNodeWithContentDescription("Quick filters").assertIsFocused()
+        compose.onNodeWithContentDescription("Quick menu").assertIsFocused()
         compose.onNodeWithText("Set up favourites").assertIsDisplayed()
         capture("tools")
         press(KeyEvent.KEYCODE_MENU)
         compose.runOnIdle { preview.value = true }
         compose.onNodeWithText("Hold ←  Channels").assertIsDisplayed()
-        compose.onNodeWithText("Quick filters").assertIsDisplayed()
+        compose.onNodeWithText("Quick menu").assertIsDisplayed()
         val eighth = compose.onNodeWithContentDescription(channels[7].name).assertIsDisplayed().fetchSemanticsNode()
         assertEquals(eighth.size.height.toFloat(), eighth.boundsInRoot.height, 1f)
         capture("preview")
         compose.runOnIdle { narrow.value = true }
-        compose.onNodeWithText("Quick filters").assertIsDisplayed()
+        compose.onNodeWithText("Quick menu").assertIsDisplayed()
         compose.onNodeWithText("Favourites").assertIsDisplayed()
         compose.onNodeWithText("Catch-up").assertIsDisplayed()
         capture("narrow")
         compose.runOnIdle { narrow.value = false }
         press(KeyEvent.KEYCODE_MENU)
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
         capture("compact-filters")
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNodeWithContentDescription("Channel groups").assertIsFocused()

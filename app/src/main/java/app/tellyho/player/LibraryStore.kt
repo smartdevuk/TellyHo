@@ -363,8 +363,11 @@ class LibraryStore(context: Context, private val secrets: Secrets, name: String 
         }
         return restored
     }
-    fun orderFavourites(ids: List<String>) = transaction { db ->
-        require(ids.distinct().size == ids.size && ids.toSet() == favourites().map { it.id }.toSet()) { "Your favourites changed. Reopen this list and try again." }
+    fun orderFavourites(ids: List<String>, expected: List<String>? = null) = transaction { db ->
+        val current = favourites().map { it.id }
+        require((expected == null || current == expected) && ids.distinct().size == ids.size && ids.toSet() == current.toSet()) {
+            "Your favourites changed. Reopen this list and try again."
+        }
         ids.forEachIndexed { index, id -> db.update("favourites", ContentValues().apply { put("position", index) }, "id=?", arrayOf(id)) }
     }
     fun recent(): List<Channel> = queryItems("$decorated INNER JOIN recent r ON r.itemId=i.id WHERE i.type='live' AND i.available=1 ORDER BY r.watchedAt DESC,r.rowid DESC LIMIT ${if (BuildConfig.IS_FIRE_TV) 21 else 18}")

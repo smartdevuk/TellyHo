@@ -273,7 +273,8 @@ private val skies = listOf(
 @Composable private fun HomeChannels(state: LibraryState, play: (Channel, Programme?) -> Unit, navigate: (Section) -> Unit) {
     Column {
         ShelfHeading(if (state.recent.isEmpty()) "Favourite channels" else "Recent channels", Icons.Outlined.LiveTv,
-            action = { navigate(Section.Live) }, actionLabel = "Live TV")
+            action = { navigate(if (BuildConfig.IS_FIRE_TV) Section.Guide else Section.Live) },
+            actionLabel = if (BuildConfig.IS_FIRE_TV) "TV guide" else "Live TV")
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
             .background(Brush.horizontalGradient(listOf(Panel.copy(alpha = .88f), Panel.copy(alpha = .63f), Background.copy(alpha = .24f))))
             .border(1.dp, Color.White.copy(alpha = .12f), RoundedCornerShape(18.dp))) {

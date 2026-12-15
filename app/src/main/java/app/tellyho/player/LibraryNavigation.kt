@@ -28,12 +28,15 @@ import androidx.compose.ui.unit.sp
 
 internal val sectionIcons = mapOf(
     Section.Home to Icons.Outlined.Home, Section.Guide to Icons.Outlined.GridView,
-    Section.Live to if (BuildConfig.IS_FIRE_TV) Icons.Outlined.Troubleshoot else Icons.Outlined.LiveTv,
+    Section.Live to Icons.Outlined.LiveTv,
     Section.Discover to Icons.Outlined.Explore, Section.Movies to Icons.Outlined.Movie, Section.Series to Icons.Outlined.Tv,
     Section.Search to Icons.Outlined.Search, Section.Offline to Icons.Outlined.OfflinePin,
     Section.MyList to Icons.Outlined.BookmarkBorder, Section.Settings to Icons.Outlined.Settings
 )
 private val phoneDestinations = listOf(Section.Home, Section.Guide, Section.Offline, Section.Movies, Section.Series)
+internal val railDestinations = Section.entries.filter {
+    it != Section.Settings && (!BuildConfig.IS_FIRE_TV || it != Section.Discover && it != Section.Live)
+}
 
 @Composable internal fun PhoneNavigation(section: Section, navigate: (Section) -> Unit) {
     Row(Modifier.fillMaxWidth().background(Panel).semantics { contentDescription = "Main navigation" }
@@ -80,7 +83,7 @@ private val phoneDestinations = listOf(Section.Home, Section.Guide, Section.Offl
         if (section == Section.Guide || section == Section.Live) {
             Text(if (section == Section.Guide) "TV guide" else "Channels", fontSize = 22.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            SmallIcon(if (section == Section.Guide) Icons.Outlined.LiveTv else Icons.Outlined.GridView,
+            if (!BuildConfig.IS_FIRE_TV) SmallIcon(if (section == Section.Guide) Icons.Outlined.LiveTv else Icons.Outlined.GridView,
                 if (section == Section.Guide) Section.Live.title else "Open TV guide") { navigate(if (section == Section.Guide) Section.Live else Section.Guide) }
         } else if (phone || !expanded && section == Section.Home) Wordmark(Modifier.weight(1f))
         else Spacer(Modifier.weight(1f))

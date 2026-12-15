@@ -62,8 +62,8 @@ class FireTvNavigationRailTest {
         press(KeyEvent.KEYCODE_DPAD_LEFT)
         compose.onNodeWithContentDescription("TV guide").assertIsFocused()
         compose.onNodeWithContentDescription("Discover").assertDoesNotExist()
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithContentDescription("Live search").assertIsFocused()
+        compose.onNodeWithContentDescription("Live search").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Live TV").assertDoesNotExist()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithContentDescription("Films").assertIsFocused()
         compose.runOnIdle {
@@ -85,6 +85,10 @@ class FireTvNavigationRailTest {
         compose.onNodeWithContentDescription("Series").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         waitForSection(Section.Series)
+        compose.onNodeWithContentDescription("Series").assertIsFocused()
+        compose.onNodeWithText("My List").assertIsDisplayed()
+        compose.onNodeWithText("Search series").assertIsNotFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithText("Search series").assertIsFocused().assert(hasSetTextAction().not())
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithContentDescription("Series").assertIsFocused()
@@ -92,8 +96,89 @@ class FireTvNavigationRailTest {
         compose.onNodeWithContentDescription("My List").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         waitForSection(Section.MyList)
+        compose.onNodeWithContentDescription("My List").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithText("Browse films").assertIsFocused()
         compose.onNodeWithText("Discover").assertDoesNotExist()
+    }
+
+    @Test fun selectCanPreviewSeveralSectionsAndGuideOnlyTakesFocusOnRight() {
+        compose.runOnIdle {
+            seedGuide(compose.activity)
+            compose.activity.library.navigate(Section.Home)
+        }
+        waitForSection(Section.Home)
+        compose.onNodeWithContentDescription("Home").performSemanticsAction(SemanticsActions.RequestFocus)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitForSection(Section.Guide) { it.items.size == 8 }
+        compose.onNodeWithContentDescription("TV guide").assertIsFocused()
+        compose.onNodeWithContentDescription("Channel 1 FHD").assertIsNotFocused()
+        compose.onNodeWithText("My List").assertIsDisplayed()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitForSection(Section.Movies)
+        compose.onNodeWithContentDescription("Films").assertIsFocused()
+        compose.onNodeWithText("Search films").assertIsNotFocused()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        waitForSection(Section.Guide) { it.items.size == 8 }
+        compose.onNodeWithContentDescription("Channel 1 FHD").assertIsFocused()
+        compose.onNodeWithContentDescription("Main navigation").assertDoesNotExist()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription("TV guide").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithContentDescription("Channel 1 FHD").assertIsFocused()
+        compose.onNodeWithContentDescription("Main navigation").assertDoesNotExist()
+        compose.runOnIdle { assertNull(compose.activity.playback.state.value.playing) }
+    }
+
+    @Test fun oneSearchDestinationKeepsItsKeyboardClosedUntilSelectInTheContent() {
+        waitForSection(Section.Home)
+        compose.onNodeWithContentDescription("Search").performSemanticsAction(SemanticsActions.RequestFocus)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitForSection(Section.Search)
+        compose.onNodeWithContentDescription("Search").assertIsFocused()
+        val input = compose.onNodeWithText("Search your TV, films and series")
+        input.assertIsNotFocused().assert(hasSetTextAction().not())
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        input.assertIsFocused().assert(hasSetTextAction().not())
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+    }
+
+    @Test fun previewingGroupsIsTemporaryAndOnlyTheLastChoiceCanCommit() {
+        val library = compose.activity.library
+        compose.runOnIdle { seedGuide(compose.activity) }
+        waitForSection(Section.Guide) { it.items.size == 8 }
+        val before = library.state.value
+        val saved = library.guideDefaults()
+        val sport = before.filters.copy(category = "Sports", favourites = false)
+        val entertainment = sport.copy(category = "Entertainment")
+        compose.runOnIdle {
+            library.previewTvGroup(sport)
+            assertEquals(before.filters, library.state.value.filters)
+            assertSame(before.items, library.state.value.items)
+        }
+        waitForSection(Section.Guide) { it.items.size == 2 }
+        assertEquals(saved, library.guideDefaults())
+        assertEquals("Programme 7", library.state.value.guideListings(library.state.value.items.first()).first().title)
+        compose.runOnIdle {
+            library.cancelTvGroupPreview()
+            assertEquals(before.filters, library.state.value.filters)
+            assertSame(before.items, library.state.value.items)
+            library.previewTvGroup(entertainment)
+            library.previewTvGroup(sport)
+            library.commitTvGroup(entertainment)
+            library.cancelTvGroupPreview()
+        }
+        waitForSection(Section.Guide) { it.items.size == 6 }
+        assertEquals("Entertainment", library.guideDefaults().category)
+        assertTrue(library.state.value.items.all { it.category == "Entertainment" })
+        assertEquals(listOf("Entertainment"), FireTvGroups.load(library.guidePreferences, "").recent)
+        compose.runOnIdle { assertNull(compose.activity.playback.state.value.playing) }
     }
 
     @Test fun leavingFullScreenOnDemandPlaybackDoesNotLeaveAPlayerInTheCatalogue() {
@@ -166,7 +251,7 @@ class FireTvNavigationRailTest {
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithContentDescription("TV guide").assertIsFocused()
         press(KeyEvent.KEYCODE_MENU)
-        compose.onNodeWithContentDescription("Quick filters").assertIsFocused()
+        compose.onNodeWithContentDescription("Quick menu").assertIsFocused()
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithText("Programme 5").assertIsFocused()
         compose.runOnIdle { assertNull(activity.playback.state.value.playing) }

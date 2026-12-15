@@ -45,6 +45,7 @@ internal enum class GuideTool(val title: String, val icon: ImageVector) {
     Groups("Channel groups", Icons.Outlined.GridView),
     Search("Search channels", Icons.Outlined.Search),
     Setup("Set up favourites", Icons.AutoMirrored.Outlined.PlaylistAdd),
+    Reorder("Reorder favourites", Icons.Outlined.SwapVert),
     Video("Return to video", Icons.Outlined.Fullscreen),
     Now("Jump to now", Icons.Outlined.Schedule),
     Date("Choose date", Icons.Outlined.CalendarMonth),
@@ -113,15 +114,20 @@ private fun groupTitle(state: LibraryState): String {
                 if (search.isBlank()) openGroups else clear, Modifier.weight(1f),
                 iconDescription = if (search.isBlank()) "Open groups" else "Clear search")
             if (hints && wide && gridAvailable) {
-                val hint = when {
-                    session.inTimeline -> "Hold ←  Channels"
-                    session.highlighted?.first?.favourite == true -> "Hold Select  ·  Unfavourite"
-                    else -> "Hold Select  ·  Favourite"
+                val hint by remember(session) {
+                    derivedStateOf(structuralEqualityPolicy()) {
+                        when {
+                            session.inTimeline && session.inFuture(System.currentTimeMillis()) -> "Hold ←  Now"
+                            session.inTimeline -> "Hold ←  Channels"
+                            session.highlighted?.first?.favourite == true -> "Hold Select  ·  Unfavourite"
+                            else -> "Hold Select  ·  Favourite"
+                        }
+                    }
                 }
                 Text(hint, Modifier.width(176.dp), color = Muted, fontSize = 12.sp, maxLines = 1, softWrap = false,
                     overflow = TextOverflow.Ellipsis)
             }
-            GuideBarAction("Quick filters", Icons.Outlined.Menu, session::openTools,
+            GuideBarAction("Quick menu", Icons.Outlined.Menu, session::openTools,
                 Modifier.focusRequester(tools).focusProperties { right = FocusRequester.Cancel }, iconDescription = "Menu")
         }
     }
@@ -135,7 +141,7 @@ private fun groupTitle(state: LibraryState): String {
         if (groups) {
             FireTvGroupList(state, settings, preferences, filter, close, rail, toolsAction, Modifier.align(Alignment.CenterStart))
         } else {
-            FireTvQuickFilters(state, hasVideo, canSetUp, settings.showHints, close, toolsAction, Modifier.align(Alignment.CenterEnd))
+            FireTvQuickMenu(state, hasVideo, canSetUp, settings.showHints, close, toolsAction, Modifier.align(Alignment.CenterEnd))
         }
     }
 }
@@ -151,18 +157,23 @@ private fun groupTitle(state: LibraryState): String {
         .focusable().padding(horizontal = 12.dp, vertical = 9.dp), content = content)
 }
 
-@Composable private fun FireTvQuickFilters(state: LibraryState, hasVideo: Boolean, canSetUp: Boolean, hints: Boolean,
-                                           close: () -> Unit, select: (GuideTool) -> Unit, modifier: Modifier) {
+@Composable private fun FireTvQuickMenu(state: LibraryState, hasVideo: Boolean, canSetUp: Boolean, hints: Boolean,
+                                       close: () -> Unit, select: (GuideTool) -> Unit, modifier: Modifier) {
     val filters = state.filters
-    val actions = remember(hasVideo, canSetUp, filters.search) {
+    val canReorder = remember(state.favourites, filters.source) {
+        state.favourites.asSequence().filter {
+            it.channel != null && (filters.source.isBlank() || it.sourceId == filters.source)
+        }.take(2).count() == 2
+    }
+    val actions = remember(hasVideo, canSetUp, canReorder, filters.search) {
         buildList {
             add(listOf(GuideTool.Favourites, GuideTool.Catchup))
+            if (canSetUp) add(listOfNotNull(GuideTool.Setup, GuideTool.Reorder.takeIf { canReorder }))
             add(listOf(GuideTool.Groups, GuideTool.Search))
-            val shortcuts = listOfNotNull(GuideTool.Setup.takeIf { canSetUp }, GuideTool.Video.takeIf { hasVideo })
-            if (shortcuts.isNotEmpty()) add(shortcuts)
             add(listOf(GuideTool.Now, GuideTool.Date))
             add(listOf(GuideTool.Previous, GuideTool.Next))
-            add(listOfNotNull(GuideTool.Appearance, GuideTool.ClearSearch.takeIf { filters.search.isNotBlank() }))
+            add(listOfNotNull(GuideTool.Appearance, GuideTool.Video.takeIf { hasVideo }))
+            if (filters.search.isNotBlank()) add(listOf(GuideTool.ClearSearch))
         }
     }
     var row by remember { mutableIntStateOf(0) }
@@ -202,9 +213,9 @@ private fun groupTitle(state: LibraryState): String {
         }
         return true
     }
-    GuidePanelBody("Quick filters", current.title, modifier.width(422.dp), ::navigate) {
+    GuidePanelBody("Quick menu", current.title, modifier.width(456.dp), ::navigate) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Quick filters", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Foreground)
+            Text("Quick menu", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Foreground)
             Icon(Icons.Outlined.Menu, null, Modifier.size(16.dp), tint = Muted)
             Text("  Close", color = Muted, fontSize = 12.sp)
         }
@@ -242,6 +253,7 @@ private fun groupTitle(state: LibraryState): String {
                     else "Show only channels that can replay past programmes."
                 GuideTool.Groups -> "Hold Select to pin a group. Press Menu to search groups."
                 GuideTool.Setup -> "Pick several channels without starting playback."
+                GuideTool.Reorder -> "Pick a favourite, move it with the arrows and press Select."
                 GuideTool.Search -> "Find channels and programmes live or starting soon."
                 GuideTool.ClearSearch -> "Keep your group and filters, and clear the search."
                 GuideTool.Video -> "You can also hold Back to return to the video."
