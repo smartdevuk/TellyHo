@@ -117,7 +117,8 @@ The Docker build uses JDK 17 and Android SDK 36. Review the [Android SDK licence
 
 ```sh
 docker build -t tellyho-android-build .
-docker run --rm -v "$PWD:/workspace" -v tellyho-android-gradle:/cache \
+docker run --rm --memory=4g --memory-swap=4g --cpus=2 \
+  -v "$PWD:/workspace" -v tellyho-android-gradle:/cache \
   -v tellyho-android-signing:/signing tellyho-android-build bash scripts/build.sh
 ```
 

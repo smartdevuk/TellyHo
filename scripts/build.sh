@@ -16,8 +16,14 @@ if [ ! -f gradlew ]; then
     cp /tmp/tellyho-wrapper/gradlew /tmp/tellyho-wrapper/gradlew.bat .
     cp -r /tmp/tellyho-wrapper/gradle .
 fi
-gradle :app:testMobileDebugUnitTest :app:testFireTvDebugUnitTest --tests '*FireTv*' --tests '*AppUpdateSourceTest*' \
-    :app:lintMobileDebug :app:lintFireTvDebug :app:assembleMobileRelease :app:assembleFireTvRelease --no-daemon --console plain
+# Release the compiler and lint heaps between phases on shared Docker hosts.
+run_gradle() {
+    gradle "$@" --no-daemon --console plain
+}
+run_gradle :app:testMobileDebugUnitTest :app:testFireTvDebugUnitTest --tests '*FireTv*' --tests '*AppUpdateSourceTest*'
+run_gradle :app:lintMobileDebug :app:lintFireTvDebug
+run_gradle :app:assembleMobileRelease
+run_gradle :app:assembleFireTvRelease
 mobile_apk=app/build/outputs/apk/mobile/release/app-mobile-release.apk
 fire_tv_apk=app/build/outputs/apk/fireTv/release/app-fireTv-release.apk
 signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
