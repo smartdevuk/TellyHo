@@ -139,12 +139,16 @@ public partial class Shell
 
     void ShowSoftwareLicences()
     {
-        var dialog = Dialog(".NET runtime licences", 780, 550, out var body);
-        using var runtime = typeof(App).Assembly.GetManifestResourceStream("DotNetNotices")!;
-        using var reader = new System.IO.StreamReader(runtime);
+        var dialog = Dialog("Software licences", 780, 550, out var body);
+        static string Notices(string name)
+        {
+            using var reader = new System.IO.StreamReader(typeof(App).Assembly.GetManifestResourceStream(name)!);
+            return reader.ReadToEnd();
+        }
         body.Children.Add(new TextBox
         {
-            Text = reader.ReadToEnd(), IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+            Text = Notices("LibVlcNotices") + "\n\n.NET runtime\n\n" + Notices("DotNetNotices"),
+            IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         });
         dialog.ShowDialog();

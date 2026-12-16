@@ -14,12 +14,17 @@
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <Border x:Name="Header" Background="#0F1721" BorderBrush="#23303E" BorderThickness="0,0,0,1" Padding="16,5,8,5">
       <DockPanel LastChildFill="False" Height="48">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,26,0">
+        <StackPanel x:Name="Brand" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,26,0">
           <Image Source="Assets/app.png" Width="36" Height="36"/>
           <TextBlock Margin="9,0,0,2" VerticalAlignment="Center" FontSize="23" FontWeight="Bold">Telly <Run Foreground="{StaticResource Mint}">Ho!</Run></TextBlock>
         </StackPanel>
         <StackPanel x:Name="Nav" Orientation="Horizontal" VerticalAlignment="Center"/>
         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+          <Button Style="{StaticResource Glyph}" FontSize="11" Width="38" x:Name="Minimise" Content="&#xE921;" ToolTip="Minimise"/>
+          <Button Style="{StaticResource Glyph}" FontSize="11" Width="38" x:Name="Maximise" Content="&#xE922;" ToolTip="Maximise or restore"/>
+          <Button Style="{StaticResource Glyph}" FontSize="11" Width="38" x:Name="Quit" Content="&#xE8BB;" ToolTip="Close"/>
+        </StackPanel>
+        <StackPanel x:Name="LibraryActions" Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
           <Button Style="{StaticResource Flat}" x:Name="SearchButton" ToolTip="Search channels, programmes, films and series (Ctrl+K)" Margin="0,0,6,0" BorderBrush="#2A3949">
             <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE721;" VerticalAlignment="Center"/><TextBlock x:Name="SearchLabel" Text="Search" Margin="9,0,20,0"/><TextBlock x:Name="KeyHint" Text="Ctrl K" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"/></StackPanel>
           </Button>
@@ -27,10 +32,14 @@
           <Button Style="{StaticResource Glyph}" x:Name="Gear" Content="&#xE713;" ToolTip="Settings and providers (Ctrl+,)"/>
           <TextBlock x:Name="Clock" FontSize="16" FontWeight="SemiBold" Margin="14,0,16,0" VerticalAlignment="Center"/>
           <Rectangle Fill="#293644" Width="1" Height="22" Margin="0,0,6,0"/>
-          <Button Style="{StaticResource Glyph}" FontSize="11" Width="38" x:Name="Minimise" Content="&#xE921;" ToolTip="Minimise"/>
-          <Button Style="{StaticResource Glyph}" FontSize="11" Width="38" x:Name="Maximise" Content="&#xE922;" ToolTip="Maximise or restore"/>
-          <Button Style="{StaticResource Glyph}" FontSize="11" Width="38" x:Name="Quit" Content="&#xE8BB;" ToolTip="Close"/>
         </StackPanel>
+        <Button x:Name="BackToLibrary" Visibility="Collapsed" VerticalAlignment="Center" Style="{StaticResource Flat}" Foreground="{StaticResource Mint}" ToolTip="Stop and return (Esc)">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72B;" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <TextBlock x:Name="BackLabel"/>
+          </StackPanel>
+        </Button>
+        <TextBlock x:Name="WindowedTitle" Visibility="Collapsed" FontSize="16" FontWeight="SemiBold" Margin="18,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
       </DockPanel>
     </Border>
     <Grid x:Name="Workspace" Grid.Row="1">
@@ -148,7 +157,38 @@
       <local:VideoSurface x:Name="Video" Focusable="False"/>
       <Border x:Name="Transport" Grid.Row="1" Background="#101B26" Padding="8,5">
         <DockPanel>
-          <Slider x:Name="Seek" Maximum="1000" DockPanel.Dock="Top" IsMoveToPointEnabled="True" Visibility="Collapsed" Foreground="{StaticResource Mint}"/>
+          <Slider x:Name="Seek" DockPanel.Dock="Top" Visibility="Collapsed" Cursor="Hand" Height="20"
+                  AutomationProperties.Name="Playback position" SmallChange="10000" LargeChange="60000" ToolTipService.InitialShowDelay="200">
+            <Slider.Resources>
+              <Style TargetType="RepeatButton">
+                <Setter Property="Focusable" Value="False"/>
+                <Setter Property="Template">
+                  <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                      <Border Height="4" Background="{TemplateBinding Background}" CornerRadius="2"/>
+                    </ControlTemplate>
+                  </Setter.Value>
+                </Setter>
+              </Style>
+            </Slider.Resources>
+            <Slider.Template>
+              <ControlTemplate TargetType="Slider">
+                <Grid Background="Transparent">
+                  <Track x:Name="PART_Track" IsHitTestVisible="False">
+                    <Track.DecreaseRepeatButton><RepeatButton Background="{StaticResource Mint}"/></Track.DecreaseRepeatButton>
+                    <Track.Thumb>
+                      <Thumb Width="12" Focusable="False">
+                        <Thumb.Template>
+                          <ControlTemplate TargetType="Thumb"><Ellipse Width="12" Height="12" Fill="{StaticResource Mint}"/></ControlTemplate>
+                        </Thumb.Template>
+                      </Thumb>
+                    </Track.Thumb>
+                    <Track.IncreaseRepeatButton><RepeatButton Background="#435667"/></Track.IncreaseRepeatButton>
+                  </Track>
+                </Grid>
+              </ControlTemplate>
+            </Slider.Template>
+          </Slider>
           <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" x:Name="LeftControls"/>
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" x:Name="CompactControls" Visibility="Collapsed">
             <Button x:Name="pin" Style="{StaticResource Flat}" Width="68" Padding="4" AutomationProperties.AcceleratorKey="T">

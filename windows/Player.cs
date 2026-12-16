@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -16,7 +17,7 @@ namespace TellyHo;
 public partial class Shell
 {
     const string CompactIcon = "M1,3 H23 V21 H1 Z M3,5 V19 H21 V5 Z M11,11 H19 V17 H11 Z";
-    enum DisplayMode { Normal, Full, Mini }
+    enum DisplayMode { Normal, Full, Mini, Windowed }
     DisplayMode mode;
     MediaItem? current;
     Channel? live;
@@ -38,8 +39,11 @@ public partial class Shell
     }
     readonly Slider videoVolume = new() { Minimum = 0, Maximum = 100, IsMoveToPointEnabled = true, Width = 78, VerticalAlignment = VerticalAlignment.Center };
     Button pause = null!, speaker = null!, more = null!, screen = null!, mini = null!, stop = null!;
-    Rect regular;
-    bool maximised, draggingSeek, nativeStopped, keyboardControls, menuOpen;
+    Rect regular, movieWindow = Rect.Empty;
+    bool maximised, movieMaximised, nativeStopped, keyboardControls, menuOpen;
+    bool draggingSeek, updatingSeek;
+    long? seekTarget;
+    long seekUntil;
     int lastPosition;
     DateTime controlsUntil, messageUntil;
     PlaybackState lastState;
@@ -79,12 +83,13 @@ public partial class Shell
         };
         screen = ControlButton(RightControls, "\uE740", "Full screen (F)", ToggleFull);
         stop = ControlButton(RightControls, "\uE8BB", "Stop (S)", StopPlayback);
+        BackToLibrary.Click += (_, _) => StopPlayback();
         BindCompact();
         Transport.PreviewMouseDown += (_, _) => keyboardControls = false;
         Transport.MouseEnter += (_, _) => RevealControls();
         Video.Clicked += (_, _) =>
         {
-            if (mode == DisplayMode.Normal) TogglePause();
+            if (mode is DisplayMode.Normal or DisplayMode.Windowed) TogglePause();
             else
             {
                 if (IsActive) Player.Focus();
@@ -96,27 +101,93 @@ public partial class Shell
         Video.PointerMoved += () => { if (mode != DisplayMode.Normal) RevealControls(); };
         Video.MenuRequested += () => PlayerMenu(true);
         Video.Updated += (_, _) => UpdateVideo();
-        Seek.PreviewMouseLeftButtonDown += (_, _) => draggingSeek = true;
-        Seek.AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler((_, _) =>
-        {
-            if (draggingSeek) Video.Seek((long)(Seek.Value * Video.DurationMs / 1000));
-            draggingSeek = false;
-        }), true);
-        Seek.KeyUp += (_, _) => Video.Seek((long)(Seek.Value * Video.DurationMs / 1000));
-        Seek.LostMouseCapture += (_, _) =>
-        {
-            if (draggingSeek && Mouse.LeftButton != MouseButtonState.Pressed)
-            {
-                Video.Seek((long)(Seek.Value * Video.DurationMs / 1000));
-                draggingSeek = false;
-            }
-        };
+        BindSeek();
         Hero.LayoutUpdated += (_, _) => AlignPlayer();
         Drop += (_, e) =>
         {
             if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files) OpenFile(files[0]);
         };
         Closing += ShutdownPlayer;
+    }
+
+    bool CanScrub => current != null && live == null && Video.CanSeek && Video.DurationMs > 0;
+
+    void BindSeek()
+    {
+        // Own the entire gesture. Slider's move-to-point handler consumes clicks on the track.
+        Seek.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (!CanScrub) return;
+            e.Handled = true;
+            Seek.Focus();
+            if (!Seek.CaptureMouse()) return;
+            draggingSeek = true;
+            PreviewSeek(TimeAt(e.GetPosition(Seek).X));
+        };
+        Seek.PreviewMouseMove += (_, e) =>
+        {
+            if (!CanScrub) return;
+            long time = TimeAt(e.GetPosition(Seek).X);
+            if (draggingSeek) PreviewSeek(time);
+            else Seek.ToolTip = Stamp(time);
+        };
+        Seek.PreviewMouseLeftButtonUp += (_, e) =>
+        {
+            if (!draggingSeek) return;
+            e.Handled = true;
+            draggingSeek = false;
+            SeekAt(e.GetPosition(Seek).X);
+            Seek.ReleaseMouseCapture();
+        };
+        Seek.LostMouseCapture += (_, _) => draggingSeek = false;
+        Seek.ValueChanged += (_, _) =>
+        {
+            // Native slider keyboard commands and assistive technology set the value directly.
+            if (!updatingSeek && !draggingSeek) SeekTo((long)Seek.Value);
+        };
+    }
+
+    long TimeAt(double x)
+    {
+        var track = (Track)Seek.Template.FindName("PART_Track", Seek);
+        double thumb = track.Thumb.ActualWidth;
+        double fraction = Math.Clamp((x - thumb / 2) / Math.Max(1, Seek.ActualWidth - thumb), 0, 1);
+        return (long)(Video.DurationMs * fraction);
+    }
+
+    void SetSeekValue(long time)
+    {
+        updatingSeek = true;
+        Seek.Maximum = Video.DurationMs;
+        Seek.Value = time;
+        updatingSeek = false;
+    }
+
+    void PreviewSeek(long time)
+    {
+        SetSeekValue(time);
+        PlayingText.Text = $"{Stamp(time)} / {Stamp(Video.DurationMs)}    {current?.Title}";
+        Seek.ToolTip = Stamp(time);
+        RevealControls();
+    }
+
+    void SeekAt(double x) => SeekTo(TimeAt(x));
+
+    void SeekTo(long time)
+    {
+        if (!CanScrub) return;
+        time = Math.Clamp(time, 0, Video.DurationMs);
+        seekTarget = time;
+        seekUntil = Environment.TickCount64 + 3000;
+        PreviewSeek(time);
+        Video.Seek(time);
+    }
+
+    void ResetSeek()
+    {
+        draggingSeek = false;
+        seekTarget = null;
+        if (Seek.IsMouseCaptured) Seek.ReleaseMouseCapture();
     }
 
     void OpenFile(string? path = null)
@@ -137,6 +208,7 @@ public partial class Shell
     {
         if (IsLive(c)) { Display(DisplayMode.Full); return; }
         if (view != "Guide") Navigate("Guide");
+        else if (mode == DisplayMode.Windowed) Display(DisplayMode.Normal);
         Play(new MediaItem { Id = c.Id, Title = c.Name, Url = c.Url, SourceId = c.SourceId, Kind = "live" }, c);
     }
     void PlayMedia(MediaItem item) => Play(item, null);
@@ -148,6 +220,7 @@ public partial class Shell
         if (transferCts != null && item.SourceId != "" && SourceFor(item.SourceId)?.Kind != "Plex")
         { Toast("Finish or cancel the offline download before opening a stream."); return; }
         SaveProgress();
+        ResetSeek();
         current = item;
         live = channel;
         triedTransport = false;
@@ -181,21 +254,29 @@ public partial class Shell
         Player.Height = Math.Max(1, Cover.ActualHeight);
         Player.Margin = new Thickness(point.X, point.Y, 0, 0);
     }
-    void ToggleFull() => Display(mode == DisplayMode.Full ? DisplayMode.Normal : DisplayMode.Full);
-    void ToggleMini() => Display(mode == DisplayMode.Mini ? beforeCompact : DisplayMode.Mini);
+    bool ReturnsToGuide => view == "Guide" && (live != null || current?.Kind == "catchup");
+    void ToggleFull() => Display(mode != DisplayMode.Full ? DisplayMode.Full :
+        ReturnsToGuide ? DisplayMode.Normal : DisplayMode.Windowed);
+    void ToggleMini()
+    {
+        if (mode != DisplayMode.Mini) Display(DisplayMode.Mini);
+        else if (beforeCompact == DisplayMode.Full) Display(DisplayMode.Full);
+        else Display(ReturnsToGuide ? DisplayMode.Normal : DisplayMode.Windowed);
+    }
     void Display(DisplayMode next)
     {
         if (mode == next || next != DisplayMode.Normal && current == null) return;
-        if (next == DisplayMode.Normal && view != "Guide" && live == null && current != null)
-        {
-            StopPlayback();
-            return;
-        }
+        if (Seek.IsMouseCaptured) Seek.ReleaseMouseCapture();
         if (next == DisplayMode.Mini) beforeCompact = mode;
         if (mode == DisplayMode.Normal)
         {
             if (WindowState != WindowState.Minimized) maximised = WindowState == WindowState.Maximized;
             regular = RestoreBounds;
+        }
+        else if (mode == DisplayMode.Windowed)
+        {
+            if (WindowState != WindowState.Minimized) movieMaximised = WindowState == WindowState.Maximized;
+            movieWindow = RestoreBounds;
         }
         else if (mode == DisplayMode.Mini)
         {
@@ -207,22 +288,35 @@ public partial class Shell
         var info = new MonitorData { size = Marshal.SizeOf<MonitorData>() };
         GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref info);
         var fromPixels = PresentationSource.FromVisual(this)!.CompositionTarget!.TransformFromDevice;
-        bool restoreMaximised = maximised;
+        bool windowed = next == DisplayMode.Windowed;
+        bool restoreMaximised = windowed ? movieMaximised : maximised;
         mode = next;
         keyboardControls = false;
         WindowState = WindowState.Normal;
         Topmost = next == DisplayMode.Mini && prefs.CompactPinned;
-        Header.Visibility = Workspace.Visibility = Footer.Visibility = next == DisplayMode.Normal ? Visibility.Visible : Visibility.Collapsed;
+        Header.Visibility = next == DisplayMode.Normal || windowed ? Visibility.Visible : Visibility.Collapsed;
+        Workspace.Visibility = Footer.Visibility = next == DisplayMode.Normal ? Visibility.Visible : Visibility.Collapsed;
+        Brand.Visibility = Nav.Visibility = LibraryActions.Visibility = windowed ? Visibility.Collapsed : Visibility.Visible;
+        BackToLibrary.Visibility = WindowedTitle.Visibility = windowed ? Visibility.Visible : Visibility.Collapsed;
+        BackLabel.Text = view == "Welcome" ? "Setup" : view;
+        WindowedTitle.Text = current?.Title ?? "";
+        Grid.SetRow(Player, windowed ? 1 : 0);
+        Grid.SetRowSpan(Player, windowed ? 1 : 3);
         Player.HorizontalAlignment = next == DisplayMode.Normal ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
         Player.VerticalAlignment = next == DisplayMode.Normal ? VerticalAlignment.Top : VerticalAlignment.Stretch;
         WindowStyle = next == DisplayMode.Full ? WindowStyle.None : WindowStyle.SingleBorderWindow;
         WindowChrome.SetWindowChrome(this, next == DisplayMode.Full ? null : chrome);
         ResizeMode = next == DisplayMode.Full ? ResizeMode.NoResize : ResizeMode.CanResize;
-        MinWidth = next == DisplayMode.Normal ? 940 : 240;
-        MinHeight = next == DisplayMode.Normal ? 570 : 135;
+        MinWidth = next == DisplayMode.Normal ? 940 : windowed ? 480 : 240;
+        MinHeight = next == DisplayMode.Normal ? 570 : windowed ? 300 : 135;
         if (next != DisplayMode.Normal)
         {
-            Player.Margin = next == DisplayMode.Mini ? new Thickness(6) : default;
+            Player.Margin = next switch
+            {
+                DisplayMode.Mini => new Thickness(6),
+                DisplayMode.Windowed => new Thickness(6, 0, 6, 0),
+                _ => default
+            };
             Player.Width = Player.Height = double.NaN;
             Notice.Visibility = Visibility.Collapsed;
             if (IsActive) Player.Focus();
@@ -237,17 +331,17 @@ public partial class Shell
             Height = end.Y - start.Y;
         }
         else Bounds(WindowedBounds(info, fromPixels));
-        if (next == DisplayMode.Normal)
+        if (next == DisplayMode.Normal || windowed)
         {
             if (restoreMaximised) WindowState = WindowState.Maximized;
-            if (view == "Guide") Guide.Focus();
+            if (!windowed && view == "Guide") Guide.Focus();
             ResizeShell();
         }
         screen.Content = next == DisplayMode.Full ? "\uE73F" : "\uE740";
-        screen.ToolTip = next == DisplayMode.Full ? $"Return to {view} (Esc)" : "Full screen (F)";
+        screen.ToolTip = next == DisplayMode.Full ? "Exit full screen (Esc)" : "Full screen (F)";
         AutomationProperties.SetName(screen, (string)screen.ToolTip);
         ConfigureCompact(next == DisplayMode.Mini);
-        videoVolume.Visibility = next == DisplayMode.Full ? Visibility.Visible : Visibility.Collapsed;
+        videoVolume.Visibility = next == DisplayMode.Full || windowed ? Visibility.Visible : Visibility.Collapsed;
         RevealControls();
     }
     void Bounds(Rect rect) { Width = rect.Width; Height = rect.Height; Left = rect.Left; Top = rect.Top; }
@@ -278,7 +372,7 @@ public partial class Shell
     }
     void ShowClockControls()
     {
-        if (mode == DisplayMode.Normal || !Transport.IsVisible || DateTime.Now <= controlsUntil || Transport.IsMouseOver ||
+        if (mode is DisplayMode.Normal or DisplayMode.Windowed || !Transport.IsVisible || DateTime.Now <= controlsUntil || Transport.IsMouseOver ||
             draggingSeek || menuOpen || Video.State != PlaybackState.Playing ||
             keyboardControls && Transport.IsKeyboardFocusWithin) return;
         if (Transport.IsKeyboardFocusWithin) Player.Focus();
@@ -331,9 +425,17 @@ public partial class Shell
             }
             if (state == PlaybackState.Paused) RevealControls();
         }
-        bool seekable = live == null && Video.CanSeek && Video.DurationMs > 0;
+        bool seekable = CanScrub;
         Seek.Visibility = seekable ? Visibility.Visible : Visibility.Collapsed;
-        if (seekable && !draggingSeek) Seek.Value = 1000.0 * Video.PositionMs / Video.DurationMs;
+        if (!seekable) ResetSeek();
+        else
+        {
+            // libVLC applies seeks asynchronously. Don't snap back to a sample from before the seek.
+            if (draggingSeek) return;
+            if (seekTarget is long target && Environment.TickCount64 < seekUntil && Math.Abs(Video.PositionMs - target) > 1000) return;
+            seekTarget = null;
+            SetSeekValue(Video.PositionMs);
+        }
         if (DateTime.Now >= messageUntil)
         {
             PlayingText.Text = state switch
@@ -367,6 +469,7 @@ public partial class Shell
     void StopPlayback()
     {
         SaveProgress();
+        ResetSeek();
         current = null;
         live = null;
         Video.Stop();
@@ -405,7 +508,7 @@ public partial class Shell
         }
         else
         {
-            if (mode == DisplayMode.Full) Option(m, "Return to " + view + "    Esc", ToggleFull);
+            if (mode == DisplayMode.Full) Option(m, "Exit full screen    Esc", ToggleFull);
             Option(m, "Compact mode    P", ToggleMini);
         }
         Option(m, "Save frame    Ctrl+S", Snapshot);

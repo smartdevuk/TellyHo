@@ -1,6 +1,12 @@
-# Run after Build.ps1. Only the published x64 executable is installed.
+# Run after Build.ps1. Ship only the player and its private playback runtime.
 $ErrorActionPreference = 'Stop'
 $exe = Get-Item -LiteralPath (Join-Path $PSScriptRoot 'dist\TellyHo.exe')
+$runtime = Get-Item -LiteralPath (Join-Path $PSScriptRoot 'dist\vlc')
+foreach ($required in 'libvlc.dll','libvlccore.dll','LibVlcNotices.txt','plugins\codec\libavcodec_plugin.dll','plugins\demux\libmp4_plugin.dll') {
+    if (-not (Test-Path -LiteralPath (Join-Path $runtime.FullName $required) -PathType Leaf)) {
+        throw "Missing playback file $required. Run Build.ps1 -Installer."
+    }
+}
 $icon = (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets\app.ico')).FullName
 $output = Join-Path $PSScriptRoot 'dist\Telly-Ho-Windows-x64.msi'
 $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -18,6 +24,7 @@ $packageCode = [guid]::NewGuid().ToString('B').ToUpperInvariant()
 $work = [IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot "artifacts\msi-$packageCode")).FullName
 $msi = Join-Path $work 'Setup.msi'
 $cab = Join-Path $work 'player.cab'
+$runtimeCab = Join-Path $work 'playback.cab'
 
 # Windows Installer imports table definitions and their data as tab-separated ASCII.
 function Add-SetupTable([string]$Name, [string]$Schema, [int]$KeyCount, [string[]]$Rows) {
@@ -48,6 +55,87 @@ function Add-SetupStream([string]$Table, [string]$Name, [string]$Path) {
     }
 }
 
+function Get-SetupName([string]$Name, [string]$Key) {
+    # MSI requires an 8.3 alias for longer names. Keys are unique within this cabinet.
+    if ($Name -notmatch '^[A-Za-z0-9_.-]+$') { throw "Unexpected playback filename $Name" }
+    if ($Name -match '^[A-Za-z0-9_-]{1,8}(\.[A-Za-z0-9_-]{1,3})?$') { return $Name }
+    return "$Key|$Name"
+}
+
+function New-PlaybackCabinet {
+    $rows = @{}
+    foreach ($table in 'Directory','Component','FeatureComponents','Registry','RemoveFile','File') {
+        $rows[$table] = [Collections.Generic.List[string]]::new()
+    }
+    $rows.Directory.Add('Playback^INSTALLDIR^vlc')
+    $rows.RemoveFile.Add('RemovePlayback^Player^^Playback^2')
+    $folders = @{ $runtime.FullName = 'Playback' }
+    $items = Get-ChildItem -LiteralPath $runtime.FullName -Force -Recurse | Sort-Object FullName
+    foreach ($item in @($runtime) + $items) {
+        if ($item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected link in playback runtime $($item.Name)"
+        }
+        if (-not $item.PSIsContainer -or $item.FullName -eq $runtime.FullName) { continue }
+        $parent = $folders[$item.Parent.FullName]
+        $id = 'Dir' + $folders.Count
+        $folders[$item.FullName] = $id
+        $name = Get-SetupName $item.Name $id
+        $rows.Directory.Add("$id^$parent^$name")
+        $rows.RemoveFile.Add("Remove$id^Player^^$id^2")
+        if ($item.Parent.FullName -eq $runtime.FullName -and $item.Name -eq 'plugins') {
+            $rows.RemoveFile.Add("PluginCache^Player^plugins.dat^$id^2")
+        }
+    }
+
+    # The cabinet's order and member names must match File.Sequence and File.File exactly.
+    $directives = @(
+        '.Set Cabinet=ON'
+        '.Set Compress=ON'
+        '.Set CompressionType=LZX'
+        '.Set CompressionMemory=21'
+        '.Set MaxDiskSize=0'
+        '.Set MaxCabinetSize=0'
+        '.Set DiskDirectoryTemplate=.'
+        '.Set CabinetNameTemplate=playback.cab'
+    )
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        $members = foreach ($file in $items) {
+            if ($file.PSIsContainer) { continue }
+            $relative = $file.FullName.Substring($exe.DirectoryName.Length + 1)
+            if ($file.Extension -eq '.exe' -or $file.Name -eq 'plugins.dat') {
+                throw "Unexpected playback file $relative"
+            }
+            $directory = $folders[$file.DirectoryName]
+            $sequence = $rows.File.Count + 2
+            $key = "Vlc$sequence"
+            $name = Get-SetupName $file.Name $key
+            $version = $installer.FileVersion($file.FullName, $false)
+            $language = $installer.FileVersion($file.FullName, $true)
+            # A path-based ID keeps each component stable when other plugins are added or removed.
+            # Per-user components need a distinct HKCU key path, including the native DLLs.
+            $identity = [Text.Encoding]::UTF8.GetBytes($upgradeCode + $relative.ToLowerInvariant())
+            $code = [guid]::new([byte[]]$hash.ComputeHash($identity)[0..15]).ToString('B').ToUpperInvariant()
+            $rows.Component.Add("$key^$code^$directory^260^^$key")
+            $rows.FeatureComponents.Add("Player^$key")
+            $rows.Registry.Add("$key^1^Software\TellyHo\Installer\Playback^$relative^[ProductVersion]^$key")
+            $rows.File.Add("$key^$key^$name^$($file.Length)^$version^$language^512^$sequence")
+            '"..\..\dist\{0}" {1}' -f $relative,$key
+        }
+    }
+    finally { $hash.Dispose() }
+    [IO.File]::WriteAllLines((Join-Path $work 'playback.ddf'), [string[]]($directives + $members), [Text.Encoding]::ASCII)
+    Push-Location -LiteralPath $work
+    try {
+        $log = & "$env:windir\System32\makecab.exe" /F playback.ddf
+        if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $runtimeCab)) {
+            throw "Could not package the playback runtime. $($log | Select-Object -Last 4)"
+        }
+    }
+    finally { Pop-Location }
+    return $rows
+}
+
 function Add-SetupDialogs {
     Add-SetupTable TextStyle 'TextStyle:s72 FaceName:s32 Size:i2 Color:I4 StyleBits:I2' 1 @(
         'Body^Segoe UI^9^^'
@@ -67,7 +155,7 @@ function Add-SetupDialogs {
         'InstallDlg^Icon^Icon^15^12^32^32^1^^Logo^^'
         'InstallDlg^Title^Text^55^16^279^22^3^^{\Title}Install [ProductName] [ProductVersion]^^'
         'InstallDlg^Account^Text^18^51^314^31^3^^Setup adds [ProductName] to your Start menu for this Windows account. Close the player before updating. Your library and favourites stay on this PC.^^'
-        'InstallDlg^Vlc^Text^18^87^314^30^3^^Playback requires VLC 3 (64-bit) in Program Files. Get it separately from videolan.org if you do not already have it.^^'
+        'InstallDlg^Vlc^Text^18^87^314^30^3^^Playback is built in. Setup includes the VLC playback libraries for [ProductName]. You do not need to install VLC separately.^^'
         'InstallDlg^Path^Text^18^120^314^26^3^^[INSTALLDIR]^^'
         'InstallDlg^Install^PushButton^185^151^70^20^3^^&Install^Cancel^'
         'InstallDlg^Cancel^PushButton^262^151^70^20^3^^Cancel^Install^'
@@ -212,24 +300,28 @@ function New-SetupPackage {
             'Installed OR NOT NEWERPRODUCTS^A newer version of Telly Ho! is already installed.'
             'Installed OR NOT ALLUSERS^Install Telly Ho! for your own Windows account.'
         )
-        Add-SetupTable Directory 'Directory:s72 Directory_Parent:S72 DefaultDir:l255' 1 @(
+        Add-SetupTable Directory 'Directory:s72 Directory_Parent:S72 DefaultDir:l255' 1 (@(
             'TARGETDIR^^SourceDir'
             'LocalAppDataFolder^TARGETDIR^.'
             'ProgramsDir^LocalAppDataFolder^Programs'
             'INSTALLDIR^ProgramsDir^TellyHo'
             'ProgramMenuFolder^TARGETDIR^.'
-        )
+        ) + $playback.Directory)
         Add-SetupTable Feature 'Feature:s38 Feature_Parent:S38 Title:L64 Description:L255 Display:I2 Level:i2 Directory_:S72 Attributes:i2' 1 'Player^^Telly Ho!^^1^1^INSTALLDIR^0'
-        Add-SetupTable Component 'Component:s72 ComponentId:S38 Directory_:s72 Attributes:i2 Condition:S255 KeyPath:S72' 1 "Player^$componentCode^INSTALLDIR^260^^UserInstall"
-        Add-SetupTable FeatureComponents 'Feature_:s38 Component_:s72' 2 'Player^Player'
-        Add-SetupTable Registry 'Registry:s72 Root:i2 Key:l255 Name:L255 Value:L0 Component_:s72' 1 'UserInstall^1^Software\TellyHo\Installer^Version^[ProductVersion]^Player'
-        Add-SetupTable RemoveFile 'FileKey:s72 Component_:s72 FileName:L255 DirProperty:s72 InstallMode:i2' 1 'EmptyFolder^Player^^INSTALLDIR^2'
-        Add-SetupTable File 'File:s72 Component_:s72 FileName:l255 FileSize:i4 Version:S72 Language:S20 Attributes:I2 Sequence:i2' 1 "TellyHo.exe^Player^TellyHo.exe^$($exe.Length)^$fileVersion^0^512^1"
+        Add-SetupTable Component 'Component:s72 ComponentId:S38 Directory_:s72 Attributes:i2 Condition:S255 KeyPath:S72' 1 (@("Player^$componentCode^INSTALLDIR^260^^UserInstall") + $playback.Component)
+        Add-SetupTable FeatureComponents 'Feature_:s38 Component_:s72' 2 (@('Player^Player') + $playback.FeatureComponents)
+        Add-SetupTable Registry 'Registry:s72 Root:i2 Key:l255 Name:L255 Value:L0 Component_:s72' 1 (@('UserInstall^1^Software\TellyHo\Installer^Version^[ProductVersion]^Player') + $playback.Registry)
+        Add-SetupTable RemoveFile 'FileKey:s72 Component_:s72 FileName:L255 DirProperty:s72 InstallMode:i2' 1 (@('EmptyFolder^Player^^INSTALLDIR^2') + $playback.RemoveFile)
+        Add-SetupTable File 'File:s72 Component_:s72 FileName:l255 FileSize:i4 Version:S72 Language:S20 Attributes:I2 Sequence:i2' 1 (@("TellyHo.exe^Player^TellyHo.exe^$($exe.Length)^$fileVersion^0^512^1") + $playback.File)
         Add-SetupTable Shortcut 'Shortcut:s72 Directory_:s72 Name:l128 Component_:s72 Target:s72 Arguments:S255 Description:L255 Hotkey:I2 Icon_:S72 IconIndex:I2 ShowCmd:I2 WkDir:S72' 1 'StartMenu^ProgramMenuFolder^TELLYHO|Telly Ho!^Player^[#TellyHo.exe]^^Telly Ho! for Windows^^TellyHo.ico^0^1^INSTALLDIR'
         Add-SetupTable Icon 'Name:s72 Data:v0' 1 @()
         Add-SetupStream Icon TellyHo.ico $icon
-        Add-SetupTable Media 'DiskId:i2 LastSequence:i4 DiskPrompt:L64 Cabinet:S255 VolumeLabel:S32 Source:S72' 1 '1^1^^#player.cab^^'
+        Add-SetupTable Media 'DiskId:i2 LastSequence:i4 DiskPrompt:L64 Cabinet:S255 VolumeLabel:S32 Source:S72' 1 @(
+            '1^1^^#player.cab^^'
+            "2^$($playback.File.Count + 1)^^#playback.cab^^"
+        )
         Add-SetupStream _Streams player.cab $cab
+        Add-SetupStream _Streams playback.cab $runtimeCab
         Add-SetupDialogs
         Add-SetupActions
         $database.Commit()
@@ -244,6 +336,7 @@ try {
     # The .NET publisher already compresses the player.
     & "$env:windir\System32\makecab.exe" /D Compress=OFF $exe.FullName $cab | Out-Null
     if ($LASTEXITCODE) { throw "makecab failed with code $LASTEXITCODE." }
+    $playback = New-PlaybackCabinet
     New-SetupPackage
     Copy-Item -LiteralPath $msi -Destination $output -Force
     Get-Item -LiteralPath $output

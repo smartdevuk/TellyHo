@@ -7,6 +7,8 @@ namespace TellyHo;
 
 public static partial class Providers
 {
+    internal const int BrowsePageSize = 36;
+
     public static Task<Library> ImportAsync(Source source, IProgress<string>? progress, CancellationToken token) =>
         Task.Run(() => ImportAsync(source, progress, token, null), token);
 
@@ -189,6 +191,19 @@ public static partial class Providers
     private static Task<JsonDocument> JsonAsync(ProviderHttp http, string url, CancellationToken token) =>
         http.ReadAsync(url, (stream, ct) => JsonDocument.ParseAsync(stream, cancellationToken: ct), token, 16 * 1024 * 1024);
 
+    private static int XtreamImdbRating(JsonElement row)
+    {
+        ReadOnlySpan<string> names = ["imdb_rating", "imdbRating", "imdb_score", "imdbScore"];
+        foreach (string name in names)
+        {
+            var value = Property(row, name);
+            if (value.ValueKind is not (JsonValueKind.Number or JsonValueKind.String)) continue;
+            int score = MediaItem.RatingTenths(value.ToString());
+            if (score != 0) return score;
+        }
+        return 0;
+    }
+
     private static async Task XtreamCatalogueAsync(ProviderHttp http, Source source, Library library,
         IProgress<string>? progress, CancellationToken token)
     {
@@ -276,6 +291,7 @@ public static partial class Providers
                     Group = group,
                     Year = Text(row, "year"),
                     Rating = Text(row, "rating"),
+                    ImdbRating = XtreamImdbRating(row),
                     Description = Text(row, "plot", 4096),
                     Added = Timestamp(Or(Text(row, "added"), Text(row, "last_modified"))),
                     Url = film ? StreamUrl(source, "movie", key, Extension(row)) : ""

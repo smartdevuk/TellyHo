@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/tag/v7.8.0">Android &amp; Fire TV 7.8.0</a> &nbsp; · &nbsp; <a href="../../releases/tag/windows-v7.8.2">Windows 7.8.2</a> &nbsp; · &nbsp; <a href="#quick-help">Quick help</a> &nbsp; · &nbsp; <a href="#build-it-yourself">Build from source</a>
+  <a href="../../releases/tag/v7.8.0">Android &amp; Fire TV 7.8.0</a> &nbsp; · &nbsp; <a href="../../releases/tag/windows-v7.8.3">Windows 7.8.3</a> &nbsp; · &nbsp; <a href="#quick-help">Quick help</a> &nbsp; · &nbsp; <a href="#build-it-yourself">Build from source</a>
 </p>
 
 **Telly Ho!** keeps live TV playing while you browse the guide. Find a match by team name, restart a show you joined late or save an episode for a flight. Bring your own **Xtream Codes**, **M3U** or **Plex** connection. No Telly Ho! account is needed. No channels, films or subscriptions are included.
@@ -13,14 +13,14 @@
   &nbsp;
   <a href="../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk"><img src="artwork/get-fire-tv.png" width="31%" alt="Download Telly-Ho-Fire-TV.apk for Amazon Fire TV Stick"></a>
   &nbsp;
-  <a href="../../releases/download/windows-v7.8.2/Telly-Ho-Windows-x64.msi"><img src="artwork/get-windows.svg" width="31%" alt="Download Telly Ho! for Windows x64"></a>
+  <a href="../../releases/download/windows-v7.8.3/Telly-Ho-Windows-x64.msi"><img src="artwork/get-windows.svg" width="31%" alt="Download Telly Ho! for Windows x64"></a>
 </p>
 
 | Choose your device | Installation |
 | --- | --- |
 | **Android phone or tablet** · Touch controls | [Mobile setup](#android-phones-and-tablets) · Android 8+ |
 | **Amazon Fire TV Stick** · Remote controls | [Fire Stick setup](#fire-tv) · [Downloader **6779018**](https://go.aftvnews.com/6779018) |
-| **Windows PC** · Keyboard and mouse | [Windows setup](#windows) · [MSI for x64](../../releases/download/windows-v7.8.2/Telly-Ho-Windows-x64.msi) · 64-bit VLC 3 |
+| **Windows PC** · Keyboard and mouse | [Windows setup](#windows) · [MSI for x64](../../releases/download/windows-v7.8.3/Telly-Ho-Windows-x64.msi) · Built-in playback |
 
 Already using Android or Fire TV? Open **Settings → Playback & app → Check for updates**, then choose **Install update**. Keep your existing installation to retain your providers, favourites and downloads.
 
@@ -126,17 +126,27 @@ Under **Settings → Remote control**, set **On launch** to **Home** if you pref
 
 ## Windows
 
-[**Download the Windows x64 installer**](../../releases/download/windows-v7.8.2/Telly-Ho-Windows-x64.msi) &nbsp; · &nbsp; [Release notes and SHA-256](../../releases/tag/windows-v7.8.2) &nbsp; · &nbsp; [Windows source](windows)
+[**Download the Windows x64 installer**](../../releases/download/windows-v7.8.3/Telly-Ho-Windows-x64.msi) &nbsp; · &nbsp; [Release notes and SHA-256](../../releases/tag/windows-v7.8.3) &nbsp; · &nbsp; [Windows source](windows)
 
-Use the full guide at your desk or keep the match in the corner of your screen. Press **P** to shrink the player, drag the picture to move it and resize from any edge. **T** pins or unpins the compact window. **Esc** returns to your previous view without restarting playback.
+### Compact mode · Always on top
+
+Keep the match in the corner while you work. Press **P** during playback to shrink the picture. Drag the video to move it or pull any edge to resize it. The controls disappear when you leave the player alone.
+
+<p align="center">
+  <a href="artwork/windows-desktop.png"><img src="artwork/windows-desktop.png" width="100%" alt="Telly Ho! pinned in the lower right corner of a sample coding workspace, playing the northern lights above Earth"></a>
+  <br><sub>The compact player over an example workspace. <a href="artwork/windows-compact.png">See the controls up close</a></sub>
+</p>
+
+Click **On top** or press **T** to let other windows cover the player. Click **Pin** to bring it back on top. Telly Ho! remembers the size, position and pin setting. **Esc** returns to your previous view without interrupting playback.
+
+### From the guide to movie night
 
 [![Windows guide showing a programme preview, the current schedule and a searchable group list](artwork/windows-guide.png)](artwork/windows-guide.png)
 
 ### Install on Windows
 
-1. For playback, install [VLC 3 for Windows, 64-bit](https://www.videolan.org/vlc/download-windows.html) in the default `Program Files\VideoLAN\VLC` folder. Skip this step if it’s already there.
-2. Close Telly Ho! and run **Telly-Ho-Windows-x64.msi**. The installer adds **Telly Ho!** to your Start menu for this Windows account. This build is unsigned. You can compare the installer’s SHA-256 with the value on the Windows release page.
-3. Open **Telly Ho!** and choose **Xtream Codes**, **M3U playlist** or **Plex**. For Plex, sign in through your browser, select your profile, enter its PIN if prompted and choose a server. Use **Settings → Add provider** to add another source.
+1. Close Telly Ho! and run **Telly-Ho-Windows-x64.msi**. The installer includes the playback engine and .NET runtime. You don’t need a separate VLC installation. This build is unsigned. You can compare its SHA-256 with the value on the Windows release page.
+2. Open **Telly Ho!** from Start. On first launch choose **Xtream Codes**, **M3U playlist** or **Plex**. For Plex, sign in through your browser, select your profile, enter its PIN if prompted and choose a server. Use **Settings → Add provider** to add another source.
 
 <p align="center">
   <a href="artwork/windows-setup.png"><img src="artwork/windows-setup.png" width="49%" alt="Connect your library on Windows with Xtream Codes, M3U or Plex"></a>
@@ -144,6 +154,8 @@ Use the full guide at your desk or keep the match in the corner of your screen. 
 </p>
 
 - **Browse the guide.** Drag the timeline or use Shift + wheel. Ctrl + wheel zooms in or out. Press Home for now and Ctrl + K to search.
+- **Choose a film or series.** Look for the gold IMDb score beneath a poster. When Plex provides another rating instead, the score is labelled Plex.
+- **Resize and seek.** Double-click the picture or press **F** to switch between full screen and a resizable movie window. Click or drag the timeline to jump to a scene, or press **←** and **→** to skip ten seconds on seekable videos.
 - **Organise favourites.** Right-click a group to pin it. Drag groups to sort them. In **Favourites → Organise favourites**, drag a whole group or selected channels into the right column, put them in order and choose **Save favourites**.
 - **Update on your terms.** Go to **Settings → Playback and updates → Check for updates**. When a newer Windows version is available, choose **Download installer**, close the app and run the MSI. Your local library and preferences stay in place.
 
@@ -209,7 +221,7 @@ Found a problem? [Open an issue](../../issues/new) with your device, OS, app ver
 
 ### Windows x64
 
-From Windows PowerShell with Docker Desktop running Linux containers, run `./windows/Build.ps1 -Installer`. This runs the .NET checks, publishes the self-contained WPF player and uses Windows Installer to build the MSI under `windows/dist/`. Add `-SmokeTests` to exercise the desktop UI and playback with 64-bit VLC 3. The separate test build uses generated channels and a local clip. The public player excludes both.
+From PowerShell on Windows with Docker Desktop running Linux containers, run `./windows/Build.ps1 -Installer`. This runs the .NET checks, publishes the WPF player, verifies the VideoLAN package and builds the MSI under `windows/dist/`. For an unpacked build, keep the adjacent `vlc` folder with `TellyHo.exe`. Add `-SmokeTests` to exercise desktop controls and playback against local video and HTTP fixtures. Only test builds include sample content.
 
 ### Android and Fire TV
 
@@ -236,7 +248,7 @@ The build runs tests and lint, creates signed packages in `dist/` and writes `SH
 
 ### Source and licences
 
-For Windows 7.8.2, see [the Windows source](../../tree/windows-v7.8.2/windows) and the [.NET runtime notices](windows/Assets/DotNetNotices.txt). VLC is installed separately.
+For Windows 7.8.3, see [the Windows source](../../tree/windows-v7.8.3/windows) and the [.NET runtime notices](windows/Assets/DotNetNotices.txt). The MSI includes the x64 playback libraries from [VideoLAN.LibVLC.Windows 3.0.24](https://www.nuget.org/packages/VideoLAN.LibVLC.Windows/3.0.24). See the [licence notices](windows/Assets/LibVlcNotices.txt), [matching VLC source and build scripts](../../releases/download/windows-v7.8.3/vlc-3.0.24.tar.xz) and [module selection](windows/Runtime.ps1).
 
 For version 7.8.0, use the source tag for your device. The [mobile source](../../tree/mobile-v7.8.0) and [Fire TV source](../../tree/v7.8.0) correspond to the two APKs on the [release page](../../releases/tag/v7.8.0).
 

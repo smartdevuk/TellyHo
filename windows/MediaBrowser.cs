@@ -12,7 +12,7 @@ public partial class Shell
 {
     void Browse(string section)
     {
-        const int pageSize = 36;
+        const int pageSize = Providers.BrowsePageSize;
         bool shows = section == "Series";
         var catalogue = shows ? series : films;
         var sources = catalogue.Select(m => m.SourceId).Distinct().Select(SourceFor).OfType<Source>().ToList();
@@ -20,6 +20,7 @@ public partial class Shell
         string category = "", source = "";
         bool continuing = false;
         int page = 0;
+        CancellationTokenSource? pageRatings = null;
         var ordered = catalogue.OrderByDescending(m => m.Added).ToList();
         var results = ordered;
         var history = new Dictionary<string, Resume>();
@@ -164,14 +165,17 @@ public partial class Shell
 
         void ShowPage(int index)
         {
+            pageRatings?.Cancel();
             page = index;
             posters.Children.Clear();
             bottom.Children.Clear();
             scroll.ScrollToTop();
+            var missing = new Dictionary<MediaItem, Action>();
             foreach (var item in results.Skip(page * pageSize).Take(pageSize))
             {
-                posters.Children.Add(MediaTile(item, history.GetValueOrDefault(item.Id)));
+                posters.Children.Add(MediaTile(item, history.GetValueOrDefault(item.Id), missing));
             }
+            if (missing.Count > 0) _ = LoadRatings(missing);
             if (results.Count == 0)
             {
                 bool empty = catalogue.Count == 0;
@@ -203,6 +207,40 @@ public partial class Shell
             }
         }
 
+        async Task LoadRatings(Dictionary<MediaItem, Action> missing)
+        {
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            pageRatings = request;
+            try
+            {
+                // Search, category changes and paging can all replace these cards in quick succession.
+                await Task.Delay(250, request.Token);
+                foreach (var group in missing.Keys.GroupBy(item => item.SourceId))
+                {
+                    if (SourceFor(group.Key) is not { Kind: "Plex" } server) continue;
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(request.Token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(8));
+                    try
+                    {
+                        var scores = await Providers.PlexRatingsAsync(server, group, timeout.Token);
+                        if (request.IsCancellationRequested) return;
+                        if (server != SourceFor(group.Key)) continue;
+                        foreach (var (item, score) in scores)
+                        {
+                            item.CheckedPlexRatings = true;
+                            if (score == 0) continue;
+                            item.ImdbRating = score;
+                            missing[item]();
+                        }
+                    }
+                    catch (ProviderException) { /* Optional metadata. Keep the original catalogue. */ }
+                    catch (OperationCanceledException) when (!request.IsCancellationRequested) { }
+                }
+            }
+            catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+            finally { if (pageRatings == request) pageRatings = null; }
+        }
+
         var typing = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(170) };
         typing.Tick += (_, _) => { typing.Stop(); FilterTitles(); };
         query.TextChanged += (_, _) =>
@@ -212,7 +250,7 @@ public partial class Shell
             typing.Stop();
             typing.Start();
         };
-        scroll.Unloaded += (_, _) => typing.Stop();
+        scroll.Unloaded += (_, _) => { typing.Stop(); pageRatings?.Cancel(); };
         scroll.IsVisibleChanged += (_, _) =>
         {
             if (!scroll.IsVisible || current != null || view != section) return;
@@ -254,7 +292,7 @@ public partial class Shell
         return button;
     }
 
-    Button MediaTile(MediaItem item, Resume? progress)
+    Button MediaTile(MediaItem item, Resume? progress, Dictionary<MediaItem, Action>? missing = null)
     {
         var button = ButtonFor("", () => OpenMedia(item), "Flat", item.Title);
         AutomationProperties.SetName(button, item.Title);
@@ -270,7 +308,25 @@ public partial class Shell
         stack.Children.Add(title);
         string line = progress?.Item is { Kind: "episode" } episode ? $"S{episode.Season:D2}  E{episode.Episode:D2}" :
             string.Join("   ·   ", new[] { item.Year, item.Group }.Where(s => s != ""));
-        stack.Children.Add(Label(line, 13, Muted));
+        var metadata = new DockPanel();
+        var provider = SourceFor(item.SourceId)?.Kind;
+        var rating = Label("", 13, Muted, true);
+        DockPanel.SetDock(rating, Dock.Right);
+        metadata.Children.Add(rating);
+        metadata.Children.Add(Label(line, 13, Muted));
+        stack.Children.Add(metadata);
+        void ShowRating()
+        {
+            rating.Text = item.RatingLabel(provider);
+            rating.Visibility = rating.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            rating.Margin = new Thickness(6, 0, 0, 0);
+            rating.Foreground = item.ImdbRating == 0 ? Muted : Brushes.Gold;
+            rating.ToolTip = rating.Text + " / 10";
+            AutomationProperties.SetHelpText(button, rating.Text);
+        }
+        ShowRating();
+        if (missing != null && provider == "Plex" && item.ImdbRating == 0 && !item.CheckedPlexRatings)
+            missing[item] = ShowRating;
         button.Content = stack;
         button.MouseEnter += (_, _) => title.Foreground = Mint;
         button.MouseLeave += (_, _) => title.Foreground = White;
@@ -350,7 +406,9 @@ public partial class Shell
         DockPanel.SetDock(metadata, Dock.Top);
         detail.Children.Add(metadata);
         metadata.Children.Add(Label(provider?.Name ?? "Library", 14, Mint, true));
-        var info = new[] { item.Year, item.Group, item.Rating is "" or "0" ? "" : "★ " + item.Rating };
+        string rating = item.RatingLabel(provider?.Kind);
+        if (rating == "" && item.Rating is not ("" or "0")) rating = "★ " + item.Rating;
+        var info = new[] { item.Year, item.Group, rating };
         var summary = Text(string.Join("    ·    ", info.Where(value => value != "")), 15, White);
         summary.MaxHeight = 42;
         metadata.Children.Add(summary);

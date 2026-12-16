@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Serialization;
 
 namespace TellyHo;
@@ -59,10 +60,28 @@ public sealed class MediaItem
     public string Year { get; set; } = "";
     public string Url { get; set; } = "";
     public string Rating { get; set; } = "";
+    public int ImdbRating { get; set; }
+    internal bool CheckedPlexRatings { get; set; }
     public string ParentId { get; set; } = "";
     public int Season { get; set; }
     public int Episode { get; set; }
     public long Added { get; set; }
+
+    internal static int RatingTenths(string? text)
+    {
+        if (text is not { Length: > 0 and <= 32 } ||
+            !decimal.TryParse(text.Trim().Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var score) ||
+            score is < 1 or > 10) return 0;
+        return (int)decimal.Round(score * 10, MidpointRounding.AwayFromZero);
+    }
+
+    internal string RatingLabel(string? provider)
+    {
+        if (ImdbRating is >= 10 and <= 100) return FormattableString.Invariant($"IMDb {ImdbRating / 10m:0.0}");
+        // Plex uses a ten-point scale. An unlabelled playlist score can be out of five or ten.
+        int score = provider == "Plex" ? RatingTenths(Rating) : 0;
+        return score == 0 ? "" : FormattableString.Invariant($"Plex {score / 10m:0.0}");
+    }
 }
 
 public sealed class Library

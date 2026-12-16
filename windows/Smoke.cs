@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,9 +14,15 @@ namespace TellyHo;
 
 public partial class Shell
 {
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    static extern nint SendTestMessage(nint handle, int message, nint wParam, nint lParam);
+
     // Loopback only. Exercise the actual Windows HTTP client and decoder with our bundled clip.
     static async Task ServeFixture(TcpListener server, byte[] clip, CancellationToken cancel)
     {
+        using var segment = typeof(App).Assembly.GetManifestResourceStream("PlaybackSegment")!;
+        var transport = new byte[segment.Length];
+        await segment.ReadExactlyAsync(transport, cancel);
         while (!cancel.IsCancellationRequested)
         {
             using var client = await server.AcceptTcpClientAsync(cancel);
@@ -37,7 +44,9 @@ public partial class Shell
                 string then = DateTime.UtcNow.AddMinutes(40).ToString("yyyyMMddHHmmss");
                 string? reply = path switch
                 {
-                    _ when path.StartsWith("/movie/") || path.StartsWith("/live/") => null,
+                    "/tv.m3u8" => "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:9\n#EXTINF:9.0,\ntv.ts\n#EXT-X-ENDLIST\n",
+                    "/tv.ts" => null,
+                    _ when path.StartsWith("/movie/") || path.StartsWith("/live/") || path.StartsWith("/library/parts/") => null,
                     _ when path.StartsWith("/xmltv.php") => $"<tv><programme channel='star' start='{now} +0000' stop='{then} +0000'><title>Aurora</title></programme></tv>",
                     _ when path.Contains("_categories") => """[{"category_id":"1","category_name":"Sky"}]""",
                     _ when path.Contains("get_live_streams") => """[{"stream_id":1,"name":"North Star","epg_channel_id":"star","category_id":"1"}]""",
@@ -45,11 +54,16 @@ public partial class Shell
                     _ when path.Contains("get_series") => "[]",
                     _ => """{"user_info":{"auth":1,"status":"Active"},"server_info":{"timezone":"UTC"}}"""
                 };
-                var bytes = reply == null ? clip : Encoding.UTF8.GetBytes(reply);
+                var bytes = path == "/tv.ts" ? transport : reply == null ? clip : Encoding.UTF8.GetBytes(reply);
                 if (start < 0 || start >= bytes.Length) continue;
                 string partial = range ? $"Content-Range: bytes {start}-{bytes.Length - 1}/{bytes.Length}\r\n" : "";
                 string status = range ? "206 Partial Content" : "200 OK";
-                string type = reply == null ? "video/mp4" : "text/plain";
+                string type = path switch
+                {
+                    "/tv.m3u8" => "application/vnd.apple.mpegurl",
+                    "/tv.ts" => "video/mp2t",
+                    _ => reply == null ? "video/mp4" : "text/plain"
+                };
                 var headers = $"HTTP/1.1 {status}\r\n{partial}Accept-Ranges: bytes\r\nContent-Type: {type}\r\nContent-Length: {bytes.Length - start}\r\nConnection: close\r\n\r\n";
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), cancel);
                 if (request[0] != "HEAD") await stream.WriteAsync(bytes.AsMemory(start), cancel);
@@ -98,6 +112,29 @@ public partial class Shell
             target.UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)target.ActualWidth, (int)target.ActualHeight, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(target);
+            // A native HwndHost isn't part of WPF's render tree. Include its current decoded frame
+            // when capturing our isolated test window, without recording the user's desktop.
+            if (target == Root && Video.IsVisible && Video.State == PlaybackState.Playing)
+            {
+                string frame = Path.Combine(Storage.Root, name + "-video.png");
+                if (await Video.SnapshotAsync(frame))
+                {
+                    var picture = new BitmapImage(new Uri(frame));
+                    var bounds = new Rect(Video.TranslatePoint(default, Root), Video.RenderSize);
+                    double scale = Math.Min(bounds.Width / picture.Width, bounds.Height / picture.Height);
+                    var visible = bounds;
+                    if (mode == DisplayMode.Mini && Transport.IsVisible) visible.Height -= Transport.ActualHeight;
+                    var video = new DrawingVisual();
+                    using (var draw = video.RenderOpen())
+                    {
+                        draw.PushClip(new RectangleGeometry(visible));
+                        draw.DrawImage(picture, new Rect(bounds.X + (bounds.Width - picture.Width * scale) / 2,
+                            bounds.Y + (bounds.Height - picture.Height * scale) / 2, picture.Width * scale, picture.Height * scale));
+                        draw.Pop();
+                    }
+                    bitmap.Render(video);
+                }
+            }
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using var stream = File.Create(Path.Combine(Storage.Root, name + ".png"));
@@ -282,7 +319,16 @@ public partial class Shell
             Notice.Visibility = Visibility.Collapsed;
             await Capture("Favourites");
             SelectGroup("");
+            films[0].ImdbRating = 82;
             Navigate("Films"); await Capture("Films");
+            static bool HasRating(DependencyObject element)
+            {
+                if (element is TextBlock { Text: "IMDb 8.2", IsVisible: true, ActualWidth: > 35 }) return true;
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
+                    if (HasRating(VisualTreeHelper.GetChild(element, i))) return true;
+                return false;
+            }
+            Check(HasRating(Page), "IMDb rating visible before opening a film");
             Navigate("Series"); await Capture("Series");
             Navigate("Offline"); await Capture("Offline");
             Navigate("Settings"); await Capture("Settings");
@@ -294,6 +340,12 @@ public partial class Shell
             PlayChannel(channels[0]);
             for (int i = 0; i < 60 && Video.PositionMs < 500 && Video.State != PlaybackState.Error; i++) await Task.Delay(150);
             Check(Video.State == PlaybackState.Playing && Video.PositionMs > 0, "VLC playing " + Video.State + " " + Video.ErrorMessage);
+            using (var process = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                var engine = process.Modules.Cast<System.Diagnostics.ProcessModule>().Single(m => m.ModuleName == "libvlc.dll");
+                Check(engine.FileName.Equals(Path.Combine(AppContext.BaseDirectory, "vlc", "libvlc.dll"),
+                    StringComparison.OrdinalIgnoreCase), "playback engine loaded from app folder");
+            }
             var previous = Video.PositionMs;
             Display(DisplayMode.Full);
             await Task.Delay(900);
@@ -304,6 +356,10 @@ public partial class Shell
             await Task.Delay(350);
             Check(mode == DisplayMode.Mini && Topmost, "compact playback");
             await Capture("Mini");
+            Width = 556; Height = 318;
+            await Task.Delay(1550);
+            RevealControls();
+            await Capture("Pinned");
             Shortcut(Key.T);
             Check(!Topmost && !Storage.Load<Preferences>("profile").CompactPinned, "unpin and remember");
             Width = 240; Height = 135;
@@ -339,13 +395,54 @@ public partial class Shell
             Navigate("Films");
             PlayMedia(films[0]);
             for (int i = 0; i < 50 && Video.PositionMs < 300; i++) await Task.Delay(150);
-            Video.Seek(8000);
-            await Task.Delay(1000);
-            StopPlayback();
+            Check(mode == DisplayMode.Full && Seek.IsVisible && Video.CanSeek, "full screen film controls");
+            screen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(400);
+            Check(mode == DisplayMode.Windowed && Video.IsVisible && BackToLibrary.IsVisible &&
+                WindowedTitle.Text == films[0].Title && Video.State == PlaybackState.Playing, "resize button keeps film playing");
+            void Pointer(int msg, double fraction, bool pressed)
+            {
+                var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                var coords = Seek.TranslatePoint(new Point(Seek.ActualWidth * fraction, Seek.ActualHeight / 2), this);
+                var pixels = PresentationSource.FromVisual(this)!.CompositionTarget!.TransformToDevice.Transform(coords);
+                SendTestMessage(hwnd, msg, pressed ? 1 : 0, ((int)pixels.Y << 16) | (int)pixels.X);
+            }
+            void Scrub(double from, double to)
+            {
+                Root.UpdateLayout();
+                // Keep the actual pointer untouched. WPF ignores synthetic messages in a
+                // background window unless that window has captured the mouse.
+                if (!Seek.CaptureMouse()) throw new InvalidOperationException("Seek bar cannot capture input.");
+                Pointer(0x200, from, false); // WM_MOUSEMOVE
+                Pointer(0x201, from, true);  // WM_LBUTTONDOWN
+                if (from != to) Pointer(0x200, to, true);
+                if (Math.Abs(Seek.Value - Video.DurationMs * to) > 400)
+                    throw new InvalidOperationException("Seek preview did not follow the pointer.");
+                Pointer(0x202, to, false);   // WM_LBUTTONUP
+            }
+            Scrub(.5, .5);
+            for (int i = 0; i < 25 && Video.PositionMs < Video.DurationMs * .45; ++i) await Task.Delay(120);
+            Check(Math.Abs(Video.PositionMs - Video.DurationMs * .5) < 1900, "seek bar midpoint");
+            await Capture("Windowed");
+            void DoubleClickVideo() => SendTestMessage(Video.Handle, 0x203, 1, 0);
+            var position = Video.PositionMs;
+            DoubleClickVideo();
+            Check(mode == DisplayMode.Full, "double-click restores full screen");
+            DoubleClickVideo();
+            await Task.Delay(500);
+            Check(mode == DisplayMode.Windowed && Video.State == PlaybackState.Playing && Video.PositionMs >= position,
+                "double-click keeps film and position");
+            Shortcut(Key.P);
+            Shortcut(Key.Escape);
+            Check(mode == DisplayMode.Windowed && current == films[0] && !Topmost, "compact returns to windowed film");
+            Seek.Value = 8000;
+            await Task.Delay(1050);
+            Check(Video.PositionMs is >= 7000 and < 10500, "slider value changes playback");
+            BackToLibrary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(mode == DisplayMode.Normal && view == "Films" && prefs.History.Any(r => r.Item.Id == films[0].Id && r.Position >= 7000), "film resume and return");
             using var server = new TcpListener(IPAddress.Loopback, 0);
             server.Start();
-            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(40));
             var clip = await File.ReadAllBytesAsync(Path.Combine(Storage.Root, "Signal-1.mp4"));
             var serve = Task.Run(() => ServeFixture(server, clip, stop.Token));
             var fake = new Source { Name = "Sample library", Url = "http://" + server.LocalEndpoint, Username = "sample", Password = "demo" };
@@ -365,9 +462,40 @@ public partial class Shell
             Rebuild();
             Navigate(InitialPage());
             Check(view == "Guide" && channels.Count == 1 && Guide.SelectedProgramme?.Title == "Aurora", "saved connection skips setup");
+            channels[0].Url = fake.Url + "/tv.m3u8";
+            PlayChannel(channels[0]);
+            for (int i = 0; i < 60 && Video.PositionMs < 300; i++) await Task.Delay(150);
+            Check(Video.State == PlaybackState.Playing && Video.PositionMs > 0 && Video.AudioTracks.Any(t => t.Id >= 0)
+                && await Video.SnapshotAsync(Path.Combine(Storage.Root, "TV.png")), "HLS playback with HEVC and AC-3");
+            DoubleClickVideo();
+            Shortcut(Key.Escape);
+            Check(mode == DisplayMode.Normal && Video.IsVisible && live == channels[0], "full screen TV returns to guide");
+            StopPlayback();
+            await Video.StopAsync();
             PlayMedia(films[0]);
             for (int i = 0; i < 50 && Video.PositionMs < 300; ++i) await Task.Delay(120);
             Check(Video.State == PlaybackState.Playing && Video.PositionMs > 0, "loopback playback");
+            screen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(350);
+            Check(mode == DisplayMode.Windowed && Video.IsVisible && Seek.IsVisible, "IPTV film windowed from guide");
+            StopPlayback();
+            await Video.StopAsync();
+            var plex = new Source { Kind = "Plex", Url = fake.Url, Name = "Local Plex fixture" };
+            prefs.Sources.Add(plex);
+            Navigate("Films");
+            PlayMedia(new MediaItem { Id = "test-film", SourceId = plex.Id, Title = "Local film",
+                Url = plex.Url + "/library/parts/1/1/file.mp4?X-Plex-Token=fixture" });
+            for (int i = 0; i < 50 && Video.PositionMs < 300; i++) await Task.Delay(120);
+            Check(Video.State == PlaybackState.Playing && Seek.IsVisible, "seekable Plex-style HTTP stream");
+            DoubleClickVideo();
+            await Task.Delay(350);
+            Scrub(.35, .7);
+            for (int i = 0; i < 25 && Video.PositionMs < Video.DurationMs * .65; ++i) await Task.Delay(120);
+            Check(mode == DisplayMode.Windowed && Math.Abs(Video.PositionMs - Video.DurationMs * .7) < 2000,
+                "HTTP seek after leaving full screen");
+            Scrub(.7, .2);
+            for (int i = 0; i < 25 && Video.PositionMs > Video.DurationMs * .35; ++i) await Task.Delay(120);
+            Check(Math.Abs(Video.PositionMs - Video.DurationMs * .2) < 2000, "HTTP seek backwards");
             StopPlayback();
             await Video.StopAsync();
             var saved = await OfflineTransfer.SaveAsync(fake, films[0], new Progress<double>(), stop.Token);

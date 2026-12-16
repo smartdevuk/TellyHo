@@ -101,7 +101,8 @@ public partial class Shell
     Rect WindowedBounds(MonitorData active, Matrix fromPixels)
     {
         bool compact = mode == DisplayMode.Mini;
-        var saved = regular;
+        bool windowed = mode == DisplayMode.Windowed;
+        var saved = windowed ? movieWindow : regular;
         if (compact)
         {
             saved = prefs.CompactWidth > 0 && prefs.CompactHeight > 0
@@ -125,6 +126,14 @@ public partial class Shell
             ? SystemParameters.WorkArea
             : new Rect(fromPixels.Transform(new Point(active.workLeft, active.workTop)),
                 fromPixels.Transform(new Point(active.workRight, active.workBottom)));
+        if (windowed)
+        {
+            double initialWidth = Math.Min(960, Math.Min(work.Width * .85, (work.Height * .85 - 120) * 16 / 9));
+            double videoWidth = Math.Max(MinWidth, initialWidth);
+            double videoHeight = Math.Max(MinHeight, videoWidth * 9 / 16 + 120);
+            return new Rect(work.Left + (work.Width - videoWidth) / 2, work.Top + (work.Height - videoHeight) / 2,
+                videoWidth, videoHeight);
+        }
         // The initial picture is 384 × 216 with a six-pixel resize border.
         double width = Math.Min(saved.IsEmpty ? 396 : Math.Max(MinWidth, saved.Width), work.Width);
         double height = Math.Min(saved.IsEmpty ? 228 : Math.Max(MinHeight, saved.Height), work.Height);

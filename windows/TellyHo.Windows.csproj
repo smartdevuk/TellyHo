@@ -10,7 +10,7 @@
     <SelfContained>true</SelfContained>
     <AssemblyName>TellyHo</AssemblyName>
     <RootNamespace>TellyHo</RootNamespace>
-    <Version>7.8.2</Version>
+    <Version>7.8.3</Version>
     <Product>Telly Ho! for Windows</Product>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
@@ -23,6 +23,7 @@
   <ItemGroup>
     <Resource Include="Assets/*.png;Assets/app.ico" Exclude="Assets/preview.png" />
     <EmbeddedResource Include="Assets/DotNetNotices.txt" LogicalName="DotNetNotices" />
+    <EmbeddedResource Include="Assets/LibVlcNotices.txt" LogicalName="LibVlcNotices" />
     <Compile Remove="Smoke.cs" />
   </ItemGroup>
   <PropertyGroup Condition="'$(SmokeTests)' == 'true'">
@@ -32,5 +33,6 @@
     <Compile Include="Smoke.cs;Tests/FixtureLibrary.cs" />
     <Resource Include="Assets/preview.png" />
     <EmbeddedResource Include="Assets/Signal.mp4" LogicalName="Signal" />
+    <EmbeddedResource Include="Tests/Playback.ts" LogicalName="PlaybackSegment" />
   </ItemGroup>
 </Project>

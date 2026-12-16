@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System.Xml.Linq;
 
 namespace TellyHo;
@@ -51,6 +52,7 @@ public static partial class Providers
         do
         {
             string query = $"?X-Plex-Container-Start={offset}&X-Plex-Container-Size=200";
+            if (kind != "episode") query += "&includeOptionalElements=Rating";
             var page = await PlexPageAsync(http, source, path + query, token);
             var rows = page.Elements().ToList();
             total = Number((string?)page.Attribute("totalSize") ?? "", offset + rows.Count);
@@ -87,6 +89,7 @@ public static partial class Providers
                     Group = group,
                     Year = Field("year"),
                     Rating = Or(Field("audienceRating"), Field("rating")),
+                    ImdbRating = PlexImdbRating(row),
                     Season = Number(Field("parentIndex")),
                     Episode = Number(Field("index")),
                     Added = Timestamp(Field("addedAt")),
@@ -97,6 +100,48 @@ public static partial class Providers
             offset += rows.Count;
         } while (offset < total);
         return items;
+    }
+
+    private static int PlexImdbRating(XElement row)
+    {
+        const string source = "imdb://image.rating";
+        foreach (var rating in row.Elements("Rating"))
+        {
+            if ((string?)rating.Attribute("image") != source) continue;
+            int value = MediaItem.RatingTenths((string?)rating.Attribute("value"));
+            if (value != 0) return value;
+        }
+        if ((string?)row.Attribute("audienceRatingImage") == source)
+        {
+            int value = MediaItem.RatingTenths((string?)row.Attribute("audienceRating"));
+            if (value != 0) return value;
+        }
+        return (string?)row.Attribute("ratingImage") == source ? MediaItem.RatingTenths((string?)row.Attribute("rating")) : 0;
+    }
+
+    // Older caches and some Plex servers only have the full set of ratings on the metadata endpoint.
+    // Fetch a page in one request, matching by identity because Plex can omit or reorder results.
+    internal static async Task<Dictionary<MediaItem, int>> PlexRatingsAsync(Source source, IEnumerable<MediaItem> items,
+        CancellationToken token, HttpClient? client = null)
+    {
+        var scores = new Dictionary<MediaItem, int>();
+        if (source.Kind != "Plex") return scores;
+        var wanted = items.Where(item => item.SourceId == source.Id && item.Kind is "film" or "series" &&
+                item.Key.Length is > 0 and <= 20 && item.Key.All(char.IsAsciiDigit) &&
+                item.ImdbRating == 0 && !item.CheckedPlexRatings)
+            .DistinctBy(item => item.Key).Take(BrowsePageSize).ToDictionary(item => item.Key);
+        if (wanted.Count == 0) return scores;
+        Validate(source);
+        var path = "/library/metadata/" + string.Join(",", wanted.Keys) + "?includeOptionalElements=Rating";
+        var page = await PlexPageAsync(new ProviderHttp(source, client), source, path, token).ConfigureAwait(false);
+        foreach (var row in page.Elements())
+        {
+            if (!wanted.TryGetValue((string?)row.Attribute("ratingKey") ?? "", out var item) ||
+                (string?)row.Attribute("type") != (item.Kind == "film" ? "movie" : "show") ||
+                Limit(((string?)row.Attribute("title") ?? "").Trim()) != item.Title) continue;
+            scores[item] = PlexImdbRating(row);
+        }
+        return scores;
     }
 
     private static string NumberKey(string key) =>

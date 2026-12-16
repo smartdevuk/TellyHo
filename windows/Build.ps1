@@ -14,6 +14,7 @@ if (-not $SkipChecks) {
 }
 if ($SmokeTests) {
     Invoke-WindowsAppBuild publish TellyHo.Windows.csproj -c Release '-p:SmokeTests=true' '-p:EnableCompressionInSingleFile=false' -o /src/artifacts/qa
+    & (Join-Path $PSScriptRoot 'Runtime.ps1') -Destination (Join-Path $PSScriptRoot 'artifacts\qa\vlc')
     $preview = Join-Path $root 'artifacts/qa/TellyHo.exe'
     $process = Start-Process -FilePath $preview -ArgumentList '--smoke' -WindowStyle Hidden -PassThru
     if (-not $process.WaitForExit(90000) -or $process.ExitCode -ne 0) {
@@ -21,5 +22,6 @@ if ($SmokeTests) {
     }
 }
 Invoke-WindowsAppBuild publish TellyHo.Windows.csproj -c Release '-p:SmokeTests=false' -o /src/dist
+& (Join-Path $PSScriptRoot 'Runtime.ps1')
 Get-Item -LiteralPath (Join-Path $root dist/TellyHo.exe)
 if ($Installer) { & (Join-Path $PSScriptRoot 'Package.ps1') }

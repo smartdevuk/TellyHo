@@ -14,6 +14,7 @@ public static class ProviderTests
         PlaylistAndGuideAsync().GetAwaiter().GetResult();
         XtreamAsync().GetAwaiter().GetResult();
         PlexAsync().GetAwaiter().GetResult();
+        PlexBrowseRatingsAsync().GetAwaiter().GetResult();
         InvalidResponsesAsync().GetAwaiter().GetResult();
         OfflineTransferAsync().GetAwaiter().GetResult();
     }
@@ -223,7 +224,9 @@ public static class ProviderTests
             }
             if (query.Contains("get_vod_streams"))
             {
-                return Ok(broken ? """[{"stream_id":9},""" : """[{"stream_id":1,"name":"Film","container_extension":"../exe","added":"123"}]""");
+                return Ok(broken ? """[{"stream_id":9},""" : """
+                    [{"stream_id":1,"name":"Film","container_extension":"../exe","added":"123","imdb_rating":"7,8","rating":4.2}]
+                    """);
             }
             if (query.Contains("get_series_info"))
             {
@@ -231,7 +234,7 @@ public static class ProviderTests
             }
             if (query.Contains("get_series"))
             {
-                return Ok("""[{"series_id":"1","name":"Series"}]""");
+                return Ok("""[{"series_id":"1","name":"Series","imdb_id":"tt1234567","rating":9,"imdb_score":11}]""");
             }
             return Ok("""{"user_info":{"auth":1,"status":"Active"},"server_info":{"timezone":"Asia/Tokyo"}}""");
         }));
@@ -245,6 +248,8 @@ public static class ProviderTests
         var film = library.Films.Single();
         Check(film.Url.EndsWith("/1.mp4") && film.Added == 123 && film.Id != channel.Id, "Film metadata or safe extension failed.");
         var series = library.Series.Single();
+        Check(film.RatingLabel("Xtream") == "IMDb 7.8", "Explicit Xtream IMDb score missing on a film.");
+        Check(series.RatingLabel("Xtream") == "", "An invalid score or unnamed provider rating was shown as IMDb.");
         var episodes = await Providers.EpisodesAsync(source, series, default, client);
         Check(episodes[0].Season == 1 && episodes[1].Season == 2 && episodes[1].Episode == 4 && episodes[1].ParentId == series.Id
             && episodes[1].Url.EndsWith("/series/name%20%2B/p%26ss/15.mkv"), "Xtream episode ordering or URL failed.");
@@ -265,14 +270,20 @@ public static class ProviderTests
             {
                 "/library/sections" => Ok("""<MediaContainer><Directory key="1" title="Films" type="movie"/><Directory key="2" title="TV" type="show"/></MediaContainer>"""),
                 "/library/sections/1/all" when request.RequestUri.Query.Contains("Start=0") => Ok("""
-                    <MediaContainer totalSize="2"><Video type="movie" ratingKey="42" title="Cinema" thumb="/library/metadata/42/thumb/55">
+                    <MediaContainer totalSize="2"><Video type="movie" ratingKey="42" title="Cinema" thumb="/library/metadata/42/thumb/55" rating="6">
+                      <Rating image="themoviedb://image.rating" value="7.6"/>
+                      <Rating image="imdb://image.rating" value="8.2"/>
                       <Media><Part key="/library/parts/10/55/movie.mp4"/></Media></Video></MediaContainer>
                     """),
                 "/library/sections/1/all" => Ok("""
-                    <MediaContainer totalSize="2" offset="1"><Video type="movie" ratingKey="31" title="Other" thumb="//foreign.example/thumb">
+                    <MediaContainer totalSize="2" offset="1"><Video type="movie" ratingKey="31" title="Other" thumb="//foreign.example/thumb"
+                        audienceRating="6.234" audienceRatingImage="themoviedb://image.rating" userRating="9">
                       <Media><Part key="/library/parts/31/other.mp4"/></Media></Video></MediaContainer>
                     """),
-                "/library/sections/2/all" => Ok("""<MediaContainer><Directory type="show" ratingKey="10" title="Series"/></MediaContainer>"""),
+                "/library/sections/2/all" => Ok("""
+                    <MediaContainer><Directory type="show" ratingKey="10" title="Series" rating="8"
+                        audienceRating="7" audienceRatingImage="imdb://image.rating"/></MediaContainer>
+                    """),
                 "/library/metadata/10/allLeaves" => Ok("""
                     <MediaContainer><Video type="episode" ratingKey="70" title="Pilot" index="1" parentIndex="2">
                       <Media><Part key="/library/parts/70/episode.mkv"/></Media></Video></MediaContainer>
@@ -284,8 +295,47 @@ public static class ProviderTests
         Check(library.Films.Count == 2 && library.Films[0].Url == source.Url + "/library/parts/10/55/movie.mp4?X-Plex-Token=sample%2Btoken"
             && library.Films[1].Poster == "", "Plex pagination or resource URL failed.");
         var series = library.Series.Single();
+        Check(library.Films[0].RatingLabel("Plex") == "IMDb 8.2", "The catalogue lost an explicit IMDb score.");
+        Check(library.Films[1].RatingLabel("Plex") == "Plex 6.2", "An audience score was misattributed to IMDb.");
+        Check(series.RatingLabel("Plex") == "IMDb 7.0", "Plex IMDb audience score was missing or confused with a critic score.");
         var episode = (await Providers.EpisodesAsync(source, series, default, client)).Single();
         Check(episode.ParentId == series.Id && episode.Episode == 1 && episode.Season == 2, "Plex episode mapping failed.");
+    }
+
+    private static async Task PlexBrowseRatingsAsync()
+    {
+        var source = new Source { Kind = "Plex", Url = "https://plex.example:32400", Password = "sample+token" };
+        MediaItem Movie(string key) => new() { Key = key, Title = "Film " + key, SourceId = source.Id };
+        var first = Movie("41");
+        var second = Movie("42");
+        var unrelated = Movie("46");
+        unrelated.SourceId = "other";
+        var known = Movie("47");
+        known.ImdbRating = 76;
+        var checkedAlready = Movie("48");
+        checkedAlready.CheckedPlexRatings = true;
+        var requests = 0;
+        using var http = new HttpClient(new Handler(request =>
+        {
+            requests++;
+            Check(request.RequestUri!.GetLeftPart(UriPartial.Path) == source.Url + "/library/metadata/41,42,43,44" &&
+                request.Headers.GetValues("X-Plex-Token").Single() == source.Password,
+                "Plex metadata request must be limited to missing ratings from the same server.");
+            return Ok("""
+                <MediaContainer>
+                  <Video type="movie" ratingKey="42" title="Film 42" rating="9.1" ratingImage="imdb://image.rating"/>
+                  <Video type="movie" ratingKey="41" title="Film 41" rating="8" ratingImage="imdb://image.rating.fake"/>
+                  <Video type="movie" ratingKey="43" title="Wrong title" rating="9" ratingImage="imdb://image.rating"/>
+                  <Directory type="show" ratingKey="44" title="Film 44" rating="9" ratingImage="imdb://image.rating"/>
+                </MediaContainer>
+                """);
+        }));
+
+        var scores = await Providers.PlexRatingsAsync(source,
+            [first, second, Movie("43"), Movie("44"), Movie("45?secret"), unrelated, known, checkedAlready], default, http);
+
+        Check(requests == 1 && scores.Count == 2 && scores[first] == 0 && scores[second] == 91,
+            "Batched poster metadata assigned a missing, incorrect or unverified rating.");
     }
 
     private static async Task InvalidResponsesAsync()

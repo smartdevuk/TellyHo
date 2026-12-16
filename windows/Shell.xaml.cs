@@ -113,7 +113,7 @@ public partial class Shell : Window
         Quit.Click += (_, _) => Close();
         StateChanged += (_, _) =>
         {
-            Root.Margin = WindowState == WindowState.Maximized && mode == DisplayMode.Normal ? new Thickness(7) : default;
+            Root.Margin = WindowState == WindowState.Maximized && (mode is DisplayMode.Normal or DisplayMode.Windowed) ? new Thickness(7) : default;
             Maximise.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
         };
         AddSource.Click += (_, _) => EditSource();
@@ -263,6 +263,7 @@ public partial class Shell : Window
 
     void Navigate(string section)
     {
+        if (current != null && (!ReturnsToGuide || section != "Guide")) StopPlayback();
         if (mode != DisplayMode.Normal) Display(DisplayMode.Normal);
         if (section == "Guide" && prefs.Sources.Count == 0 && libraries.Count == 0) section = "Welcome";
         view = section;
@@ -281,7 +282,6 @@ public partial class Shell : Window
         }
         else
         {
-            if (current != null) StopPlayback();
             Side.Visibility = Visibility.Collapsed;
             LeftWidth.Width = new GridLength(0);
             if (section == "Welcome") Welcome();

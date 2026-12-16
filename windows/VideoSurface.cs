@@ -17,7 +17,7 @@ public sealed record VideoTrack(int Id, string Name);
 public sealed class VideoSurface : HwndHost
 {
     private const string PlaybackError = "Playback failed. Check the source and connection, then try again.";
-    private const string InstallError = "Install 64-bit VLC 3 in Program Files and restart Telly Ho! to play video.";
+    private const string InstallError = "The playback engine couldn’t start. Run the Telly Ho! installer again and choose Repair.";
     private readonly DispatcherTimer refresh = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly DispatcherTimer click = new() { Interval = TimeSpan.FromMilliseconds(GetDoubleClickTime()) };
     private nint window;
@@ -543,16 +543,13 @@ public sealed class VideoSurface : HwndHost
 
     private static string? FindVlc()
     {
-        string root = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        string directory = Path.Combine(root, "VideoLAN", "VLC");
+        string directory = Path.Combine(AppContext.BaseDirectory, "vlc");
         string path = Path.Combine(directory, "libvlc.dll");
-        string? plugins = Environment.GetEnvironmentVariable("VLC_PLUGIN_PATH");
-        if (RuntimeInformation.ProcessArchitecture != Architecture.X64 || !Path.IsPathFullyQualified(root)
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64 || !Path.IsPathFullyQualified(directory)
             || !File.Exists(path) || FileVersionInfo.GetVersionInfo(path).FileMajorPart != 3
             || !File.Exists(Path.Combine(directory, "libvlccore.dll"))
-            || !Directory.Exists(Path.Combine(directory, "plugins"))
-            || (!string.IsNullOrEmpty(plugins) && !string.Equals(Path.TrimEndingDirectorySeparator(plugins),
-                Path.Combine(directory, "plugins"), StringComparison.OrdinalIgnoreCase)))
+            || !File.Exists(Path.Combine(directory, "plugins", "codec", "libavcodec_plugin.dll"))
+            || !File.Exists(Path.Combine(directory, "plugins", "demux", "libmp4_plugin.dll")))
             return null;
         return path;
     }
@@ -565,6 +562,9 @@ public sealed class VideoSurface : HwndHost
         static Vlc()
         {
             string path = FindVlc() ?? throw new DllNotFoundException();
+            // Isolate our private runtime from plugin directories inherited from other VLC installations.
+            Environment.SetEnvironmentVariable("VLC_PLUGIN_PATH", null, EnvironmentVariableTarget.Process);
+            Environment.SetEnvironmentVariable("VLC_DATA_PATH", null, EnvironmentVariableTarget.Process);
             var module = NativeLibrary.Load(path, typeof(Vlc).Assembly,
                 DllImportSearchPath.UseDllDirectoryForDependencies | DllImportSearchPath.System32);
             NativeLibrary.SetDllImportResolver(typeof(Vlc).Assembly, (name, _, _) => name == Library ? module : 0);

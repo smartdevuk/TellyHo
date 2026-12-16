@@ -92,16 +92,13 @@ public partial class Shell
             (Key.Back or Key.MediaPreviousTrack, false) => PreviousChannel,
             (Key.Escape, false) when mode == DisplayMode.Mini => ToggleMini,
             (Key.Escape, false) when mode == DisplayMode.Full => ToggleFull,
+            (Key.Escape, false) when mode == DisplayMode.Windowed => StopPlayback,
             (Key.Escape, false) when view != "Guide" => () => Navigate("Guide"),
             (Key.Escape, false) => () => Jump(DateTimeOffset.Now),
             (Key.H, false) when view == "Guide" && Guide.SelectedChannel is { } c => () => ToggleFavourite(c),
             (Key.Up or Key.Down, false) when mode != DisplayMode.Normal => () => VolumeChange(e.Key == Key.Up ? 5 : -5),
-            (Key.Left or Key.Right, false) when mode != DisplayMode.Normal && Video.CanSeek => () =>
-            {
-                Video.Seek(Math.Max(0, Video.PositionMs + (e.Key == Key.Left ? -10000 : 10000)));
-                RevealControls();
-            }
-            ,
+            (Key.Left or Key.Right, false) when mode != DisplayMode.Normal && CanScrub =>
+                () => SeekTo((seekTarget ?? Video.PositionMs) + (e.Key == Key.Left ? -10000 : 10000)),
             (Key.PageDown or Key.PageUp, false) when mode != DisplayMode.Normal && live != null => () =>
             {
                 int i = visible.IndexOf(live) + (e.Key == Key.PageDown ? 1 : -1);
@@ -136,7 +133,7 @@ public partial class Shell
             ("Drag video / edges","Move or resize the compact player"),
             ("Space  /  S","Play or pause, stop"),
             ("Wheel over video  /  M","Volume or mute"),
-            ("←  →  /  PgUp  PgDn","Seek or change channel in full or compact mode"),
+            ("←  →  /  PgUp  PgDn","Skip 10 seconds in a video or change channel"),
             ("Ctrl + S","Save a frame to Pictures / Telly Ho!"),
             ("Taskbar preview","Previous channel, play / pause and compact mode")})
         {

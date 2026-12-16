@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -107,19 +106,6 @@ public partial class Shell
 
     Border VlcPrompt()
     {
-        var line = new DockPanel();
-        var getVlc = ButtonFor("Get VLC", () =>
-        {
-            try { Process.Start(new ProcessStartInfo("https://www.videolan.org/vlc/download-windows.html") { UseShellExecute = true })?.Dispose(); }
-            catch (Exception) { Toast("Visit videolan.org to download VLC for Windows."); }
-        }, "Flat", "Open the official VideoLAN website");
-        getVlc.Foreground = Mint;
-        getVlc.VerticalAlignment = VerticalAlignment.Center;
-        DockPanel.SetDock(getVlc, Dock.Right);
-        line.Children.Add(getVlc);
-        var guidance = Text("Playback needs 64-bit VLC 3. Install it in Program Files, then restart Telly Ho!", 14, Attention);
-        guidance.Margin = new Thickness(0, 0, 10, 0);
-        line.Children.Add(guidance);
-        return SettingsCard(line);
+        return SettingsCard(Text("Playback files are missing. Run the Telly Ho! installer again and choose Repair.", 14, Attention));
     }
 }
