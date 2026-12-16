@@ -1,0 +1,9 @@
+bin/
+obj/
+artifacts/
+dist/
+*.user
+*.suo
+*.bin
+*.partial
+*_wpftmp.csproj

@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <AssemblyName>TellyHo</AssemblyName>
+    <RootNamespace>TellyHo</RootNamespace>
+    <Version>7.8.2</Version>
+    <Product>Telly Ho! for Windows</Product>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>embedded</DebugType>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <ApplicationIcon>Assets/app.ico</ApplicationIcon>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Tests/**;dist/**;artifacts/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets/*.png;Assets/app.ico" Exclude="Assets/preview.png" />
+    <EmbeddedResource Include="Assets/DotNetNotices.txt" LogicalName="DotNetNotices" />
+    <Compile Remove="Smoke.cs" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(SmokeTests)' == 'true'">
+    <DefineConstants>$(DefineConstants);SMOKE_TESTS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(SmokeTests)' == 'true'">
+    <Compile Include="Smoke.cs;Tests/FixtureLibrary.cs" />
+    <Resource Include="Assets/preview.png" />
+    <EmbeddedResource Include="Assets/Signal.mp4" LogicalName="Signal" />
+  </ItemGroup>
+</Project>

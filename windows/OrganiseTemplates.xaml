@@ -1,0 +1,52 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <DataTemplate x:Key="Station">
+    <DockPanel Height="40">
+      <Border DockPanel.Dock="Left" Background="#202E3C" Width="39" Height="34" CornerRadius="6" Margin="0,0,10,0">
+        <Grid>
+          <TextBlock x:Name="Mark" Text="{Binding Initials}" FontSize="11" FontWeight="SemiBold" Foreground="#E1EFF7"
+                     VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed"/>
+          <Image x:Name="Logo" Source="{Binding Logo}" Margin="3"/>
+        </Grid>
+      </Border>
+      <StackPanel VerticalAlignment="Center">
+        <TextBlock Text="{Binding Channel.Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+        <TextBlock x:Name="Details" Text="{Binding Subtitle}" TextTrimming="CharacterEllipsis" FontSize="12"
+                   Margin="0,1,0,0" Foreground="#A5B8C9"/>
+      </StackPanel>
+    </DockPanel>
+    <DataTemplate.Triggers>
+      <Trigger SourceName="Logo" Property="Source" Value="{x:Null}">
+        <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+      </Trigger>
+      <DataTrigger Binding="{Binding Unavailable}" Value="True">
+        <Setter TargetName="Details" Property="Foreground" Value="#F9C27C"/>
+      </DataTrigger>
+    </DataTemplate.Triggers>
+  </DataTemplate>
+  <DataTemplate x:Key="Channel">
+    <DockPanel>
+      <Button x:Name="Heart" DockPanel.Dock="Right" Style="{DynamicResource Glyph}" Content="&#xEB51;"
+              Foreground="#9BADBF" Padding="7" Margin="4,0,0,0" VerticalAlignment="Center" Focusable="False"
+              ToolTip="Add to favourites" AutomationProperties.Name="Add to favourites"/>
+      <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource Station}"/>
+    </DockPanel>
+    <DataTemplate.Triggers>
+      <DataTrigger Binding="{Binding Saved}" Value="True">
+        <Setter TargetName="Heart" Property="Content" Value="&#xEB52;"/>
+        <Setter TargetName="Heart" Property="Foreground" Value="#43E1C2"/>
+        <Setter TargetName="Heart" Property="ToolTip" Value="Remove from favourites"/>
+        <Setter TargetName="Heart" Property="AutomationProperties.Name" Value="Remove from favourites"/>
+      </DataTrigger>
+    </DataTemplate.Triggers>
+  </DataTemplate>
+  <DataTemplate x:Key="Favourite">
+    <DockPanel>
+      <TextBlock DockPanel.Dock="Left" Text="{Binding Number}" MinWidth="21" Margin="0,0,7,0" FontSize="13"
+                 Foreground="#B0C0D2" VerticalAlignment="Center"/>
+      <TextBlock DockPanel.Dock="Right" Text="&#xE700;" FontFamily="Segoe MDL2 Assets" Foreground="#A5B8C9"
+                 Cursor="SizeAll" Margin="8,0,3,0" VerticalAlignment="Center"/>
+      <ContentPresenter Content="{Binding Station}" ContentTemplate="{StaticResource Station}"/>
+    </DockPanel>
+  </DataTemplate>
+</ResourceDictionary>

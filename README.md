@@ -1,25 +1,28 @@
 <p align="center">
-  <img src="artwork/telly-ho.png" width="100%" alt="Telly Ho! Android IPTV player with a live guide, catch-up, Plex and offline viewing">
+  <img src="artwork/telly-ho.png" width="100%" alt="Telly Ho! IPTV player with a live guide, catch-up, Plex and offline viewing">
 </p>
 
 <p align="center">
-  <strong>Version 7.8.0</strong> &nbsp; · &nbsp; <a href="../../releases/tag/v7.8.0">Release notes &amp; checksums</a> &nbsp; · &nbsp; <a href="#quick-help">Quick help</a> &nbsp; · &nbsp; <a href="#build-it-yourself">Build from source</a>
+  <a href="../../releases/tag/v7.8.0">Android &amp; Fire TV 7.8.0</a> &nbsp; · &nbsp; <a href="../../releases/tag/windows-v7.8.2">Windows 7.8.2</a> &nbsp; · &nbsp; <a href="#quick-help">Quick help</a> &nbsp; · &nbsp; <a href="#build-it-yourself">Build from source</a>
 </p>
 
 **Telly Ho!** keeps live TV playing while you browse the guide. Find a match by team name, restart a show you joined late or save an episode for a flight. Bring your own **Xtream Codes**, **M3U** or **Plex** connection. No Telly Ho! account is needed. No channels, films or subscriptions are included.
 
 <p align="center">
-  <a href="../../releases/download/v7.8.0/Telly-Ho.apk"><img src="artwork/get-android.png" width="47%" alt="Download Telly-Ho.apk for Android phones and tablets"></a>
+  <a href="../../releases/download/v7.8.0/Telly-Ho.apk"><img src="artwork/get-android.png" width="31%" alt="Download Telly-Ho.apk for Android phones and tablets"></a>
   &nbsp;
-  <a href="../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk"><img src="artwork/get-fire-tv.png" width="47%" alt="Download Telly-Ho-Fire-TV.apk for Amazon Fire TV Stick"></a>
+  <a href="../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk"><img src="artwork/get-fire-tv.png" width="31%" alt="Download Telly-Ho-Fire-TV.apk for Amazon Fire TV Stick"></a>
+  &nbsp;
+  <a href="../../releases/download/windows-v7.8.2/Telly-Ho-Windows-x64.msi"><img src="artwork/get-windows.svg" width="31%" alt="Download Telly Ho! for Windows x64"></a>
 </p>
 
-| Choose your device | Install 7.8.0 |
+| Choose your device | Installation |
 | --- | --- |
 | **Android phone or tablet** · Touch controls | [Mobile setup](#android-phones-and-tablets) · Android 8+ |
 | **Amazon Fire TV Stick** · Remote controls | [Fire Stick setup](#fire-tv) · [Downloader **6779018**](https://go.aftvnews.com/6779018) |
+| **Windows PC** · Keyboard and mouse | [Windows setup](#windows) · [MSI for x64](../../releases/download/windows-v7.8.2/Telly-Ho-Windows-x64.msi) · 64-bit VLC 3 |
 
-Already using a public build? Open **Settings → Playback & app → Check for updates**, then choose **Install update**. Keep your existing installation to retain your providers, favourites and downloads.
+Already using Android or Fire TV? Open **Settings → Playback & app → Check for updates**, then choose **Install update**. Keep your existing installation to retain your providers, favourites and downloads.
 
 ## Android phones and tablets
 
@@ -121,9 +124,34 @@ Under **Settings → Remote control**, set **On launch** to **Home** if you pref
 
 </details>
 
+## Windows
+
+[**Download the Windows x64 installer**](../../releases/download/windows-v7.8.2/Telly-Ho-Windows-x64.msi) &nbsp; · &nbsp; [Release notes and SHA-256](../../releases/tag/windows-v7.8.2) &nbsp; · &nbsp; [Windows source](windows)
+
+Use the full guide at your desk or keep the match in the corner of your screen. Press **P** to shrink the player, drag the picture to move it and resize from any edge. **T** pins or unpins the compact window. **Esc** returns to your previous view without restarting playback.
+
+[![Windows guide showing a programme preview, the current schedule and a searchable group list](artwork/windows-guide.png)](artwork/windows-guide.png)
+
+### Install on Windows
+
+1. For playback, install [VLC 3 for Windows, 64-bit](https://www.videolan.org/vlc/download-windows.html) in the default `Program Files\VideoLAN\VLC` folder. Skip this step if it’s already there.
+2. Close Telly Ho! and run **Telly-Ho-Windows-x64.msi**. The installer adds **Telly Ho!** to your Start menu for this Windows account. This build is unsigned. You can compare the installer’s SHA-256 with the value on the Windows release page.
+3. Open **Telly Ho!** and choose **Xtream Codes**, **M3U playlist** or **Plex**. For Plex, sign in through your browser, select your profile, enter its PIN if prompted and choose a server. Use **Settings → Add provider** to add another source.
+
+<p align="center">
+  <a href="artwork/windows-setup.png"><img src="artwork/windows-setup.png" width="49%" alt="Connect your library on Windows with Xtream Codes, M3U or Plex"></a>
+  <a href="artwork/windows-favourites.png"><img src="artwork/windows-favourites.png" width="49%" alt="Drag groups and channels into your saved favourites order on Windows"></a>
+</p>
+
+- **Browse the guide.** Drag the timeline or use Shift + wheel. Ctrl + wheel zooms in or out. Press Home for now and Ctrl + K to search.
+- **Organise favourites.** Right-click a group to pin it. Drag groups to sort them. In **Favourites → Organise favourites**, drag a whole group or selected channels into the right column, put them in order and choose **Save favourites**.
+- **Update on your terms.** Go to **Settings → Playback and updates → Check for updates**. When a newer Windows version is available, choose **Download installer**, close the app and run the MSI. Your local library and preferences stay in place.
+
+<sub>The guide and favourites screenshots use fictional listings. The installer includes no channels or sample films. Windows stores provider details encrypted for the current Windows account. Offline saving supports eligible IPTV files and catch-up programmes. Plex downloads are unavailable on Windows.</sub>
+
 ## Connect your library
 
-On either edition, choose **Add a provider** on the first launch. To add another connection later, open **Settings → Providers → +**.
+For Windows, [start here](#windows). On Android and Fire TV, choose **Add a provider** on the first launch. To add another connection later, open **Settings → Providers → +**.
 
 | Source | What to enter | Where to look after import |
 | --- | --- | --- |
@@ -136,6 +164,8 @@ On either edition, choose **Add a provider** on the first launch. To add another
 > Only add media you have permission to access and save. Catch-up, offline viewing and remote playback depend on the source, account permissions, format and device. Plex may require a subscription or download permission. Telly Ho! is an independent project.
 
 ## Quick help
+
+For Windows controls and updates, see [Windows](#windows). The following tips cover Android phones, tablets and Fire TV.
 
 <details>
 <summary><strong>How do I update or move my favourites?</strong></summary>
@@ -177,6 +207,12 @@ Found a problem? [Open an issue](../../issues/new) with your device, OS, app ver
 
 ## Build it yourself
 
+### Windows x64
+
+From Windows PowerShell with Docker Desktop running Linux containers, run `./windows/Build.ps1 -Installer`. This runs the .NET checks, publishes the self-contained WPF player and uses Windows Installer to build the MSI under `windows/dist/`. Add `-SmokeTests` to exercise the desktop UI and playback with 64-bit VLC 3. The separate test build uses generated channels and a local clip. The public player excludes both.
+
+### Android and Fire TV
+
 Kotlin · Jetpack Compose · AndroidX Media3 · SQLite · WorkManager
 
 The Docker build uses JDK 17 and Android SDK 36. Review the [Android SDK licence](https://developer.android.com/studio/terms) before building. The Dockerfile accepts the SDK licences during setup.
@@ -200,8 +236,10 @@ The build runs tests and lint, creates signed packages in `dist/` and writes `SH
 
 ### Source and licences
 
+For Windows 7.8.2, see [the Windows source](../../tree/windows-v7.8.2/windows) and the [.NET runtime notices](windows/Assets/DotNetNotices.txt). VLC is installed separately.
+
 For version 7.8.0, use the source tag for your device. The [mobile source](../../tree/mobile-v7.8.0) and [Fire TV source](../../tree/v7.8.0) correspond to the two APKs on the [release page](../../releases/tag/v7.8.0).
 
 The Telly Ho! source is public for inspection. No reuse licence is granted for the original app code or artwork at this time. Third-party components retain their respective licences.
 
-The app uses [AndroidX Media3](https://github.com/androidx/media) 1.8.1 (Apache 2.0) with [FFmpeg](https://ffmpeg.org/) 6.1.7 (LGPL 2.1 or later) for on-device audio decoding. The [decoder build script](scripts/build-audio-decoder.sh) lists the enabled codecs and source checksums. Get the [matching source and build instructions](../../releases/latest/download/Telly-Ho-audio-sources.zip) or choose the archive next to your APK on the [releases page](../../releases). Licence texts are also available in **Settings → Playback &amp; app → Software audio licences**.
+The Android and Fire TV apps use [AndroidX Media3](https://github.com/androidx/media) 1.8.1 (Apache 2.0) with [FFmpeg](https://ffmpeg.org/) 6.1.7 (LGPL 2.1 or later) for on-device audio decoding. The [decoder build script](scripts/build-audio-decoder.sh) lists the enabled codecs and source checksums. Get the [matching source and build instructions](../../releases/latest/download/Telly-Ho-audio-sources.zip) or choose the archive next to your APK on the [releases page](../../releases). Licence texts are also available in **Settings → Playback &amp; app → Software audio licences**.
