@@ -1,70 +1,78 @@
 <p align="center">
-  <img src="artwork/telly-ho.png" width="100%" alt="Telly Ho! An Android IPTV player with a live guide, catch-up, Plex and offline viewing.">
+  <img src="artwork/telly-ho.png" width="100%" alt="Telly Ho! Android IPTV player with a live guide, catch-up, Plex and offline viewing">
 </p>
 
 <p align="center">
-  <a href="../../releases/latest/download/Telly-Ho.apk"><img src="artwork/get-android.png" width="47%" alt="Download the Android APK for phones and tablets running Android 8 or later"></a>
+  <strong>Version 7.8.0</strong> &nbsp; · &nbsp; <a href="../../releases/tag/v7.8.0">Release notes &amp; checksums</a> &nbsp; · &nbsp; <a href="#quick-help">Quick help</a> &nbsp; · &nbsp; <a href="#build-it-yourself">Build from source</a>
+</p>
+
+**Telly Ho!** keeps live TV playing while you browse the guide. Find a match by team name, restart a show you joined late or save an episode for a flight. Bring your own **Xtream Codes**, **M3U** or **Plex** connection. No Telly Ho! account is needed. No channels, films or subscriptions are included.
+
+<p align="center">
+  <a href="../../releases/download/v7.8.0/Telly-Ho.apk"><img src="artwork/get-android.png" width="47%" alt="Download Telly-Ho.apk for Android phones and tablets"></a>
   &nbsp;
-  <a href="../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk"><img src="artwork/get-fire-tv.png" width="47%" alt="Download the Fire TV APK for Android-based Fire OS 6 or later"></a>
+  <a href="../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk"><img src="artwork/get-fire-tv.png" width="47%" alt="Download Telly-Ho-Fire-TV.apk for Amazon Fire TV Stick"></a>
 </p>
+
+| Choose your device | Install 7.8.0 |
+| --- | --- |
+| **Android phone or tablet** · Touch controls | [Mobile setup](#android-phones-and-tablets) · Android 8+ |
+| **Amazon Fire TV Stick** · Remote controls | [Fire Stick setup](#fire-tv) · [Downloader **6779018**](https://go.aftvnews.com/6779018) |
+
+Already using a public build? Open **Settings → Playback & app → Check for updates**, then choose **Install update**. Keep your existing installation to retain your providers, favourites and downloads.
+
+## Android phones and tablets
+
+### Install on mobile
+
+1. Open this page on your phone or tablet and [**download Telly-Ho.apk**](../../releases/download/v7.8.0/Telly-Ho.apk). Tap the completed download, or find it in **Files → Downloads**.
+2. If prompted, tap **Settings** and enable **Allow from this source** for the browser or file manager you used. Return to the APK and tap **Install**, then **Open**. You can revoke the [installation permission](https://developer.android.com/distribute/marketing-tools/alternative-distribution) afterwards.
+3. Tap **Add a provider** on Home. [Connect your TV provider or Plex library](#connect-your-library) to start watching.
+
+### Browse without missing the action
+
+Tap full-screen live TV once for controls. Double-tap to bring up the guide with the video in the corner. Pick another channel to preview it, then double-tap the picture to go full screen. On supported devices, press Home for picture-in-picture while you use another app.
+
+[![Landscape guide with a wildlife programme playing in the corner, catch-up windows and a reminder](artwork/landscape.png)](artwork/landscape.png)
 
 <p align="center">
-  <a href="#get-started">Get started</a> &nbsp; · &nbsp;
-  <a href="#fire-tv">Fire TV · 7.8.0</a> &nbsp; · &nbsp;
-  <a href="../../releases">Release notes &amp; checksums</a> &nbsp; · &nbsp;
-  <a href="#quick-help">Quick help</a> &nbsp; · &nbsp;
-  <a href="#build-it-yourself">Build from source</a>
+  <a href="artwork/home.png"><img src="artwork/home.png" width="32%" alt="Home showing six recent channels, live progress and the next episode"></a>
+  <a href="artwork/guide.png"><img src="artwork/guide.png" width="32%" alt="Guide showing favourites, a live time marker and catch-up icons"></a>
+  <a href="artwork/offline.png"><img src="artwork/offline.png" width="32%" alt="Offline showing downloaded programmes, watched status and resume position"></a>
 </p>
 
-**Telly Ho!** is a native Android IPTV player for phones, tablets and Fire TV. Check the next channel without missing a moment, restart a programme you joined late, or take a few episodes somewhere without Wi-Fi.
+- **Home** shows what’s on your six most recent channels. Continue watching picks up where you stopped or offers the next episode.
+- **Guide** remembers your groups and filters. Hold a channel logo to favourite it and drag your favourites into order in Settings. Tap a future listing for a reminder.
+- **Catch-up** channels have a clock beside the logo. Hold a live programme and choose **Watch from start**. For an eligible finished programme, choose **Download for offline**.
+- **Offline** shows which downloads are ready, which you’ve watched and how much storage is left. You can also save eligible films and episodes from their details.
 
-Bring your own **M3U playlist**, **Xtream Codes** connection or **Plex** library. There’s no Telly Ho! account to create. No channels, playlists, films or subscriptions are included.
-
-## Keep watching while you browse
-
-Double-tap full-screen live TV to open the guide. The picture keeps playing in the corner while you scroll through listings. Pick another channel to preview it there, then double-tap the picture to go full screen.
-
-[![Landscape TV guide with a wildlife programme playing in the corner, channel logos, catch-up windows and a reminder](artwork/landscape.png)](artwork/landscape.png)
+### Films, series and search
 
 <p align="center">
-  <a href="artwork/home.png"><img src="artwork/home.png" width="32%" alt="Home with six recent channels, live progress and the next episode"></a>
-  <a href="artwork/guide.png"><img src="artwork/guide.png" width="32%" alt="Portrait TV guide showing favourites, a live time marker and catch-up icons"></a>
-  <a href="artwork/offline.png"><img src="artwork/offline.png" width="32%" alt="Offline downloads showing time left, watched status and resume position"></a>
+  <a href="artwork/films.png"><img src="artwork/films.png" width="32%" alt="Films sorted by IMDb rating with Plex and IPTV badges"></a>
+  <a href="artwork/series.png"><img src="artwork/series.png" width="32%" alt="Series sorted by recently added with genre and source filters"></a>
+  <a href="artwork/search.png"><img src="artwork/search.png" width="32%" alt="Search showing a matching film and a catch-up programme ready to play or download"></a>
 </p>
 
-- **Straight back to live TV.** Home shows what’s on your six most recent channels and how much time is left. Tap to tune in.
-- **Your guide, in your order.** Hold a channel logo to favourite it. Reorder favourites in Settings. Your groups and filters stay selected between visits.
-- **Missed the start?** Look for a clock beside the channel. Hold the current listing and choose **Watch from start**. Tap a future programme to set a reminder.
-- **Heading offline?** Hold a finished, eligible catch-up listing and choose **Download for offline**. Check the **Offline** tab before you leave to see what’s ready, what you’ve watched and how much space is left.
-
-## One library for films and series
-
-Connect Plex alongside your TV provider. A matching title gets one poster with a badge for each source. Choose a version yourself or let **Prefer Plex** pick one. When you resume, the player remembers the version you started.
-
-<p align="center">
-  <a href="artwork/films.png"><img src="artwork/films.png" width="32%" alt="Films sorted by rating with Plex and IPTV source badges"></a>
-  <a href="artwork/series.png"><img src="artwork/series.png" width="32%" alt="Series sorted by recently added with genres and source filters"></a>
-  <a href="artwork/discover.png"><img src="artwork/discover.png" width="32%" alt="Discover with viewing suggestions, tonight’s schedule and catch-up"></a>
-</p>
-
-- [**Search once**](artwork/search.png) across films, series, live listings and catch-up. Filter by genre, sort by rating or find the latest additions.
-- **Continue watching** brings up the next episode after you finish one. Long-press the video for 2× speed on supported on-demand titles.
-- **Save a film or an episode** from its details when downloads are available. Offline playback starts with subtitles off.
-- **Plex Home** lets you select a profile and enter its PIN when required. Plex watch-history sync is optional and off by default.
-
-<sub>These are app screenshots with fictional listings, example ratings, original poster artwork and a demo video still. Tap a screenshot to see it up close.</sub>
-
-## Get started
-
-1. **Install the right APK.** Choose [Android](../../releases/latest/download/Telly-Ho.apk) for phones and tablets running Android 8 or later. Choose [Fire TV](../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk) for Android-based Fire OS 6 or later. Devices running Vega OS can’t install these Android packages.
-2. **Open Telly Ho! → Add a provider.** Enter your authorised playlist URL and optional XMLTV guide, use the Xtream Codes details supplied by your provider, or choose **Connect Plex** and follow the sign-in steps.
-3. **Open Guide** after the first import. Choose a group, hold a channel logo to save it and tap a listing to play. To add another source, use **Settings → Providers → +**.
-
-On supported phones, press Home during playback for picture-in-picture.
+- **Films and Series** bring Plex and IPTV together. Matching titles share a poster with source badges. Filter by genre or sort by IMDb rating, date added or title.
+- **Search** looks across both libraries, live and upcoming programmes, catch-up and downloads. Try a team name and choose **Live & soon** to see which channels are showing the game.
+- **Prefer Plex** starts new titles on Plex when available. Resume remembers your last version. Plex watch-history sync is optional and off by default.
+- **Playback** supports holding the video for 2× speed on catch-up and on-demand titles. Offline playback starts with subtitles off.
 
 ## Fire TV
 
-[**Downloader code 6779018**](https://go.aftvnews.com/6779018) · [**Fire TV 7.8.0 APK**](../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk) · [Release notes and checksums](../../releases/tag/v7.8.0)
+### Install on a Fire TV Stick
+
+**Downloader code [6779018](https://go.aftvnews.com/6779018)** &nbsp; · &nbsp; [**Download Telly-Ho-Fire-TV.apk**](../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk)
+
+Use the remote edition on Android-based Fire OS 6 or later. Fire TV devices running Vega OS cannot install an Android APK.
+
+1. Install **Downloader by AFTVnews** from the Amazon Appstore.
+2. Open Downloader, enter **6779018** and choose **Go**. The code follows the current Fire TV download.
+3. If prompted, open **Settings → My Fire TV → Developer Options**. Allow Downloader under **Install unknown apps** or use **Apps from Unknown Sources** on older sticks. If [Developer Options is hidden](https://developer.amazon.com/docs/fire-tv/connecting-adb-to-device), open **About**, highlight your device name and press **Select** seven times.
+4. Return to Downloader and choose **Install**, then **Open**. You can turn the permission off again. Select **Add a provider** to [connect your library](#connect-your-library).
+
+### Watch with the remote
 
 Open Telly Ho! straight onto the last live channel you watched. Press **Select** for recent channels, **Right** to swap to the previous channel or **Back** to browse the guide while the picture keeps playing.
 
@@ -89,19 +97,8 @@ Move **Up** or **Down** in the groups list to preview the channels. Press **Sele
   <a href="artwork/fire-tv-reorder.png"><img src="artwork/fire-tv-reorder.png" width="49%" alt="Moving a favourite with the remote before placing it in the fourth position"></a>
 </p>
 
-### Install with Downloader
-
-1. On a Fire TV running Android-based Fire OS 6 or later, install **Downloader by AFTVnews** from the Amazon Appstore.
-2. Open Downloader, enter **6779018** and choose **Go**. This code follows the current Fire TV download. For a specific version, use the APK link above.
-3. If Fire TV asks for permission, go to **Settings → My Fire TV → Developer Options**. Allow Downloader under **Install unknown apps** or use **Apps from Unknown Sources** on older sticks. If [Developer Options is hidden](https://developer.amazon.com/docs/fire-tv/connecting-adb-to-device), open **About**, highlight your device name and press **Select** seven times.
-4. Return to Downloader and choose **Install**, then **Open**. You can switch the permission off again. Add your own provider to start watching.
-
-**Already installed?** On the public 0.11.4 preview, open **Settings → Playback &amp; app → Check for updates**. You can also install over an older public build with the code above. Keep the existing app installed to preserve your favourites and settings. Version 7.8.0 checks daily for stable Fire TV releases and lets you choose when to install.
-
 <details>
 <summary><strong>Fire TV remote shortcuts</strong></summary>
-
-With live TV full screen and the controls hidden, press **Right** to swap between the last two channels you watched. Press **Select** for recent channels, current programmes and playback controls.
 
 | Button | Full-screen live TV | TV guide |
 | --- | --- | --- |
@@ -124,6 +121,18 @@ Under **Settings → Remote control**, set **On launch** to **Home** if you pref
 
 </details>
 
+## Connect your library
+
+On either edition, choose **Add a provider** on the first launch. To add another connection later, open **Settings → Providers → +**.
+
+| Source | What to enter | Where to look after import |
+| --- | --- | --- |
+| **Xtream Codes** | Name your provider, enter its server address, username and password, then choose **Connect & import**. The guide is detected automatically unless you supply a different URL. | **Guide** for live TV and catch-up, **Films** and **Series** for on-demand titles |
+| **M3U playlist** | Give the playlist a name and enter its URL. Add your XMLTV URL under **Guide URL** for programme listings. Select **Connect & import**. | **Guide** for channels and listings |
+| **Plex** | Choose **Connect Plex**. Sign in with **Continue with Plex** on mobile or **Use a code** on either edition. Choose your profile, enter its PIN if requested, pick your server and libraries, then select **Add to my library**. | **Films** and **Series** alongside your provider’s titles |
+
+<sub>Screenshots use fictional listings, sample ratings, original poster artwork and a demo video still. Select any screenshot to enlarge it.</sub>
+
 > Only add media you have permission to access and save. Catch-up, offline viewing and remote playback depend on the source, account permissions, format and device. Plex may require a subscription or download permission. Telly Ho! is an independent project.
 
 ## Quick help
@@ -131,7 +140,9 @@ Under **Settings → Remote control**, set **On launch** to **Home** if you pref
 <details>
 <summary><strong>How do I update or move my favourites?</strong></summary>
 
-Release builds check GitHub while idle. Mobile automatic downloads wait for an unmetered connection. For an immediate check, open **Settings → Playback &amp; app → Check for updates**. You choose whether to install. The player checks the APK’s edition, version, SHA-256 digest and signing certificate.
+Open **Settings → Playback &amp; app → Check for updates**. If a newer version appears, choose **Install update**. If your device asks for permission to install apps from Telly Ho!, grant it and return to **Install update**. On a phone, look for the sliders icon on Home.
+
+The app checks GitHub for your edition. Automatic downloads on mobile wait for an unmetered connection. Telly Ho! checks the edition, version, SHA-256 digest and signing certificate before installation.
 
 To move a channel list, use **Settings → Favourites → Export list** on your old installation. Add the same providers to the new installation first, then choose **Restore list**. The file does not include provider passwords, downloads or viewing history.
 
@@ -188,6 +199,8 @@ docker run --rm --memory=4g --memory-swap=4g --cpus=2 \
 The build runs tests and lint, creates signed packages in `dist/` and writes `SHA256SUMS`. Keep the signing volume private and backed up. A self-built APK uses your own key, so it cannot update an official build. For a fork, change `updateRepositoryId` in `gradle.properties` to your numeric GitHub repository ID or leave it blank to disable update checks.
 
 ### Source and licences
+
+For version 7.8.0, use the source tag for your device. The [mobile source](../../tree/mobile-v7.8.0) and [Fire TV source](../../tree/v7.8.0) correspond to the two APKs on the [release page](../../releases/tag/v7.8.0).
 
 The Telly Ho! source is public for inspection. No reuse licence is granted for the original app code or artwork at this time. Third-party components retain their respective licences.
 

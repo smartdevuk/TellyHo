@@ -260,6 +260,15 @@ class AppUpdateSourceTest {
             for (manual in listOf(false, true)) {
                 assertNull(source(metadata(26, tag = "v0.11.0")).check(forceRefresh = manual))
             }
+            archive(tv(31).apply { versionName = "7.8.0" })
+            fun combinedRelease() = metadata(31, body, tag = "v7.8.0")
+            val update = requireNotNull(source(combinedRelease(), Reply(200, body, endpoint = download)).check())
+            assertEquals("7.8.0", update.versionName)
+            assertEquals(31L, update.versionCode)
+            assertFalse(update.preview)
+            assertEquals(update, source(combinedRelease()).check(forceRefresh = true))
+            manager.installPackage(tv(31).apply { versionName = "7.8.0" })
+            assertNull(source(combinedRelease()).check())
             return
         }
         manager.installPackage(tv(30).apply { versionName = "0.11.4" })

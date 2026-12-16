@@ -10,8 +10,8 @@ android {
         applicationId = "app.tellyho.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = "0.11.0"
+        versionCode = 31
+        versionName = "7.8.0"
         val repositoryId = providers.gradleProperty("updateRepositoryId").orNull.orEmpty()
         require(repositoryId.isEmpty() || repositoryId.toLongOrNull()?.let { it > 0 } == true)
         buildConfigField("String", "UPDATE_REPOSITORY_ID", "\"$repositoryId\"")
