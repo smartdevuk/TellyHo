@@ -17,7 +17,7 @@ if ($SmokeTests) {
     & (Join-Path $PSScriptRoot 'Runtime.ps1') -Destination (Join-Path $PSScriptRoot 'artifacts\qa\vlc')
     $preview = Join-Path $root 'artifacts/qa/TellyHo.exe'
     $process = Start-Process -FilePath $preview -ArgumentList '--smoke' -WindowStyle Hidden -PassThru
-    if (-not $process.WaitForExit(90000) -or $process.ExitCode -ne 0) {
+    if (-not $process.WaitForExit(150000) -or $process.ExitCode -ne 0) {
         throw "Windows UI checks failed. See artifacts/smoke-$($process.Id)-*/."
     }
 }

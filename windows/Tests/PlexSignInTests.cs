@@ -135,7 +135,8 @@ public static class PlexSignInTests
         var source = await client.ConnectAsync(server, default);
         Check(source.Id == "device" && source.Kind == "Plex" && source.PlexProfile == "Sam" && source.PlexProfileId == "2"
             && source.PlexServerId == "films" && source.Name == "Family" && source.Url == "https://remote.plex.direct:32400"
-            && source.Password == "secret-server" && source.Username == "" && !JsonSerializer.Serialize(source).Contains("0099"),
+            && source.Password == "secret-server" && source.PlexAccountToken == "secret-viewer" && source.Username == ""
+            && !JsonSerializer.Serialize(source).Contains("secret-approval") && !JsonSerializer.Serialize(source).Contains("0099"),
             "Unexpected linked server, profile or persisted PIN.");
         var library = await Providers.ImportAsync(source, null, default, http);
         Check(library.Series.Single().Group == "Sam’s TV", "Selected Plex profile could not import its own library.");

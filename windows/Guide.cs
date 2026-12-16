@@ -146,6 +146,7 @@ public partial class Shell
         var p = Guide.SelectedProgramme;
         var m = Menu(target, mouse);
         Option(m, "Watch " + c.Name + " live", () => PlayChannel(c));
+        if (p == null || p.End > DateTimeOffset.Now) RecordingOption(m, c, p);
         if (p != null)
         {
             if (p.Start > DateTimeOffset.Now)

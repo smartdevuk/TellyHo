@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/tag/v7.8.0">Android &amp; Fire TV 7.8.0</a> &nbsp; · &nbsp; <a href="../../releases/tag/windows-v7.8.3">Windows 7.8.3</a> &nbsp; · &nbsp; <a href="#quick-help">Quick help</a> &nbsp; · &nbsp; <a href="#build-it-yourself">Build from source</a>
+  <a href="../../releases/tag/v7.8.0">Android &amp; Fire TV 7.8.0</a> &nbsp; · &nbsp; <a href="../../releases/tag/windows-v7.8.4">Windows 7.8.4</a> &nbsp; · &nbsp; <a href="#quick-help">Quick help</a> &nbsp; · &nbsp; <a href="#build-it-yourself">Build from source</a>
 </p>
 
 **Telly Ho!** keeps live TV playing while you browse the guide. Find a match by team name, restart a show you joined late or save an episode for a flight. Bring your own **Xtream Codes**, **M3U** or **Plex** connection. No Telly Ho! account is needed. No channels, films or subscriptions are included.
@@ -13,14 +13,14 @@
   &nbsp;
   <a href="../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk"><img src="artwork/get-fire-tv.png" width="31%" alt="Download Telly-Ho-Fire-TV.apk for Amazon Fire TV Stick"></a>
   &nbsp;
-  <a href="../../releases/download/windows-v7.8.3/Telly-Ho-Windows-x64.msi"><img src="artwork/get-windows.svg" width="31%" alt="Download Telly Ho! for Windows x64"></a>
+  <a href="../../releases/download/windows-v7.8.4/Telly-Ho-Windows-x64.msi"><img src="artwork/get-windows.svg" width="31%" alt="Download Telly Ho! for Windows x64"></a>
 </p>
 
 | Choose your device | Installation |
 | --- | --- |
 | **Android phone or tablet** · Touch controls | [Mobile setup](#android-phones-and-tablets) · Android 8+ |
 | **Amazon Fire TV Stick** · Remote controls | [Fire Stick setup](#fire-tv) · [Downloader **6779018**](https://go.aftvnews.com/6779018) |
-| **Windows PC** · Keyboard and mouse | [Windows setup](#windows) · [MSI for x64](../../releases/download/windows-v7.8.3/Telly-Ho-Windows-x64.msi) · Built-in playback |
+| **Windows PC** · Keyboard and mouse | [Windows setup](#windows) · [MSI for x64](../../releases/download/windows-v7.8.4/Telly-Ho-Windows-x64.msi) · Built-in playback |
 
 Already using Android or Fire TV? Open **Settings → Playback & app → Check for updates**, then choose **Install update**. Keep your existing installation to retain your providers, favourites and downloads.
 
@@ -126,7 +126,7 @@ Under **Settings → Remote control**, set **On launch** to **Home** if you pref
 
 ## Windows
 
-[**Download the Windows x64 installer**](../../releases/download/windows-v7.8.3/Telly-Ho-Windows-x64.msi) &nbsp; · &nbsp; [Release notes and SHA-256](../../releases/tag/windows-v7.8.3) &nbsp; · &nbsp; [Windows source](windows)
+[**Download the Windows x64 installer**](../../releases/download/windows-v7.8.4/Telly-Ho-Windows-x64.msi) &nbsp; · &nbsp; [Release notes and SHA-256](../../releases/tag/windows-v7.8.4) &nbsp; · &nbsp; [Windows source](windows)
 
 ### Compact mode · Always on top
 
@@ -159,7 +159,27 @@ Click **On top** or press **T** to let other windows cover the player. Click **P
 - **Organise favourites.** Right-click a group to pin it. Drag groups to sort them. In **Favourites → Organise favourites**, drag a whole group or selected channels into the right column, put them in order and choose **Save favourites**.
 - **Update on your terms.** Go to **Settings → Playback and updates → Check for updates**. When a newer Windows version is available, choose **Download installer**, close the app and run the MSI. Your local library and preferences stay in place.
 
-<sub>The guide and favourites screenshots use fictional listings. The installer includes no channels or sample films. Windows stores provider details encrypted for the current Windows account. Offline saving supports eligible IPTV files and catch-up programmes. Plex downloads are unavailable on Windows.</sub>
+### Watch without Wi-Fi
+
+Open a film or select an episode and choose **Save offline**. **Save season** queues the remaining episodes in order and skips copies already saved or queued. Open **Offline** (Ctrl + 4) to see progress, retry a failed download or play a saved title. Before travelling, leave Telly Ho! open until your videos show **Ready offline**.
+
+- **Plex** checks the selected profile, server and library before downloading an original file. Use browser sign-in and a [profile with download access](https://support.plex.tv/articles/downloads-overview/). If prompted, reconnect in **Settings → Profile & connection**. Multi-part titles and server conversions aren’t supported.
+- **IPTV** supports direct video files from Xtream Codes and M3U providers. Refresh existing M3U playlists once to pick up films and episodes. For eligible catch-up programmes, right-click a past listing in the guide and choose **Save offline**. Streaming playlists can’t be saved this way.
+
+<p align="center">
+  <a href="artwork/windows-episodes.png"><img src="artwork/windows-episodes.png" width="53%" alt="Windows episode picker with Save offline and Save season"></a>
+  <a href="artwork/windows-schedule.png"><img src="artwork/windows-schedule.png" width="40%" alt="Confirm the channel and time of a scheduled recording"></a>
+</p>
+
+### Record live TV
+
+Right-click a live programme or the player for **Record now**. Right-click a future programme for **Schedule recording**. Recording starts from the current moment or at the scheduled time and stops when the programme ends. Without guide information, the default is one hour. Go to **Offline → Recordings** to watch, cancel or stop and save early.
+
+**Keep Telly Ho! running and the PC awake and online.** You can minimise the window. Recording uses one IPTV connection. You can keep watching that channel or play Plex and saved videos. Another IPTV stream will stop. Finish any active IPTV download before a recording starts.
+
+Under **Settings → Recordings**, choose a local folder, mapped drive or network share such as `\\NAS\TV`. Windows needs write access. Leave room for the full recording on this PC. Telly Ho! saves locally first and moves the finished file to your chosen folder. If the move fails, the local copy stays available with a retry option. A video stored on a network share needs that share to play.
+
+<sub>The guide and favourites screenshots use fictional listings. The installer includes no channels or sample films. Windows encrypts provider settings for the current Windows account. Downloaded videos and recordings are ordinary video files. Only save programmes you have permission to keep.</sub>
 
 ## Connect your library
 
@@ -248,7 +268,7 @@ The build runs tests and lint, creates signed packages in `dist/` and writes `SH
 
 ### Source and licences
 
-For Windows 7.8.3, see [the Windows source](../../tree/windows-v7.8.3/windows) and the [.NET runtime notices](windows/Assets/DotNetNotices.txt). The MSI includes the x64 playback libraries from [VideoLAN.LibVLC.Windows 3.0.24](https://www.nuget.org/packages/VideoLAN.LibVLC.Windows/3.0.24). See the [licence notices](windows/Assets/LibVlcNotices.txt), [matching VLC source and build scripts](../../releases/download/windows-v7.8.3/vlc-3.0.24.tar.xz) and [module selection](windows/Runtime.ps1).
+For Windows 7.8.4, see [the Windows source](../../tree/windows-v7.8.4/windows) and the [.NET runtime notices](windows/Assets/DotNetNotices.txt). The MSI includes the x64 playback libraries from [VideoLAN.LibVLC.Windows 3.0.24](https://www.nuget.org/packages/VideoLAN.LibVLC.Windows/3.0.24). See the [licence notices](windows/Assets/LibVlcNotices.txt), [matching VLC source and build scripts](../../releases/download/windows-v7.8.4/vlc-3.0.24.tar.xz) and [module selection](windows/Runtime.ps1).
 
 For version 7.8.0, use the source tag for your device. The [mobile source](../../tree/mobile-v7.8.0) and [Fire TV source](../../tree/v7.8.0) correspond to the two APKs on the [release page](../../releases/tag/v7.8.0).
 

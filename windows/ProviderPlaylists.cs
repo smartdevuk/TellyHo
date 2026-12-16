@@ -12,15 +12,21 @@ public static partial class Providers
     private static readonly Regex AttributePattern = new(
         """([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""", RegexOptions.NonBacktracking);
 
-    private static async Task<(List<Channel> Channels, string Guide)> PlaylistAsync(Stream stream, Source source, CancellationToken token)
+    private static readonly Regex PlaylistEpisode = new(
+        @"(?:^|[^\p{L}\p{Nd}])(?:S([0-9]{1,3})[ \t_.-]*E|([0-9]{1,2})x)([0-9]{1,4})(?:$|[^\p{L}\p{Nd}])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private static async Task<(Library Library, string Guide)> PlaylistAsync(Stream stream, Source source, CancellationToken token)
     {
         using var reader = new StreamReader(stream, Encoding.UTF8, true, 65536, leaveOpen: true);
-        var channels = new List<Channel>();
+        var library = new Library();
+        var series = new Dictionary<string, MediaItem>();
         var seen = new HashSet<string>();
         var address = new Uri(source.Url);
         bool header = false;
         string guide = "";
         Channel? pending = null;
+        Dictionary<string, string> fields = [];
         while (await reader.ReadLineAsync(token) is { } raw)
         {
             token.ThrowIfCancellationRequested();
@@ -40,11 +46,16 @@ public static partial class Providers
                 string link = Or(attributes.GetValueOrDefault("url-tvg", ""), attributes.GetValueOrDefault("x-tvg-url", ""));
                 guide = Resolve(address, link.Split(',')[0].Trim());
             }
+            else if (line.StartsWith("#EXT-X-TARGETDURATION:", StringComparison.OrdinalIgnoreCase)
+                || line.StartsWith("#EXT-X-STREAM-INF:", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ProviderException("This is an HLS stream. Enter the provider’s M3U catalogue address.");
+            }
             else if (line.StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
             {
                 int comma = TitleStart(line);
-                var attributes = Attributes(comma == -1 ? line : line[..comma]);
-                string Attr(string key) => attributes.GetValueOrDefault(key, "");
+                fields = Attributes(comma == -1 ? line : line[..comma]);
+                string Attr(string key) => fields.GetValueOrDefault(key, "");
                 string name = comma == -1 ? "" : line[(comma + 1)..].Trim();
                 pending = new Channel
                 {
@@ -66,10 +77,19 @@ public static partial class Providers
                 string url = Resolve(address, line);
                 if (url != "" && seen.Add(url))
                 {
+                    if (seen.Count > 1_000_000)
+                    {
+                        throw new ProviderException("The playlist exceeds one million entries.");
+                    }
                     pending.Url = url;
-                    pending.Key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
-                    pending.Id = $"{source.Id}:live:{pending.Key}";
+                    pending.Key = PlaylistKey(url);
                     pending.Group = Or(pending.Group, "Uncategorised");
+                    if (AddPlaylistVideo(library, series, pending, fields))
+                    {
+                        pending = null;
+                        continue;
+                    }
+                    pending.Id = $"{source.Id}:live:{pending.Key}";
                     if (pending.CatchupTemplate.StartsWith('?') || pending.CatchupTemplate.StartsWith('&'))
                     {
                         pending.CatchupTemplate = url + pending.CatchupTemplate;
@@ -79,7 +99,7 @@ public static partial class Providers
                         pending.CatchupDays = 0;
                         pending.CatchupTemplate = "";
                     }
-                    channels.Add(pending);
+                    library.Channels.Add(pending);
                 }
                 pending = null;
             }
@@ -88,7 +108,85 @@ public static partial class Providers
         {
             throw new ProviderException("The last playlist entry was incomplete. Refresh again later.");
         }
-        return (channels, guide);
+        return (library, guide);
+    }
+
+    private static string PlaylistKey(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    private static bool AddPlaylistVideo(Library library, Dictionary<string, MediaItem> series, Channel entry,
+        Dictionary<string, string> fields)
+    {
+        string Attr(string key) => fields.GetValueOrDefault(key, "");
+        string type = Or(Attr("tvg-type"), Attr("type")).ToLowerInvariant();
+        string path = new Uri(entry.Url).AbsolutePath;
+        string extension = Path.GetExtension(path).ToLowerInvariant();
+        // A channel's name or category alone is never evidence that the stream is a file.
+        if (entry.CatchupDays > 0 || entry.CatchupTemplate != "" || type is "live" or "tv" or "radio"
+            || Attr("radio").Equals("true", StringComparison.OrdinalIgnoreCase)
+            || path.Contains("/live/", StringComparison.OrdinalIgnoreCase) || extension is ".m3u" or ".m3u8" or ".mpd")
+        {
+            return false;
+        }
+        bool isSeries = type is "series" or "episode" || path.Contains("/series/", StringComparison.OrdinalIgnoreCase);
+        bool isFilm = type is "film" or "movie" || path.Contains("/movie/", StringComparison.OrdinalIgnoreCase);
+        bool isVideo = type == "vod" || Attr("media").Equals("true", StringComparison.OrdinalIgnoreCase);
+        bool file = extension is ".mp4" or ".m4v" or ".mkv" or ".avi" or ".webm" or ".mov" or ".mpg" or ".mpeg" or ".flv";
+        if (!isSeries && !isFilm && !isVideo && (entry.EpgId != "" || !file))
+        {
+            return false;
+        }
+
+        var item = new MediaItem
+        {
+            SourceId = entry.SourceId,
+            Key = entry.Key,
+            Title = entry.Name,
+            Group = entry.Group,
+            Poster = entry.Logo,
+            Url = entry.Url,
+            Year = Limit(Attr("year")),
+            Description = Limit(Attr("plot"), 4096),
+            ImdbRating = MediaItem.RatingTenths(Attr("imdb-rating")),
+            Added = Timestamp(Attr("added"))
+        };
+        var episode = PlaylistEpisode.Match(item.Title);
+        string title = Limit(Or(Attr("series-name"), Attr("tvg-series")));
+        if (isFilm || (!isSeries && !episode.Success && title == ""))
+        {
+            item.Id = $"{entry.SourceId}:film:{item.Key}";
+            library.Films.Add(item);
+            return true;
+        }
+
+        item.Kind = "episode";
+        item.Id = $"{entry.SourceId}:episode:{item.Key}";
+        item.Season = Number(Attr("season"), 1);
+        item.Episode = Number(Attr("episode"), 1);
+        if (episode.Success)
+        {
+            title = Or(title, item.Title[..episode.Index].Trim(' ', '.', '_', '-', '–', ':'));
+            item.Season = Number(Or(episode.Groups[1].Value, episode.Groups[2].Value));
+            item.Episode = Number(episode.Groups[3].Value);
+            item.Title = Or(item.Title[(episode.Index + episode.Length)..].TrimStart(' ', '.', '_', '-', '–', ':'), $"Episode {item.Episode}");
+        }
+        title = Or(title, entry.Name);
+        string identity = $"{entry.Group}\n{title}".ToUpperInvariant();
+        if (!series.TryGetValue(identity, out var parent))
+        {
+            string key = PlaylistKey(identity);
+            parent = new MediaItem
+            {
+                Id = $"{entry.SourceId}:series:{key}", SourceId = entry.SourceId, Kind = "series", Key = key,
+                Title = title, Group = entry.Group, Year = item.Year, PlaylistEpisodes = []
+            };
+            series.Add(identity, parent);
+            library.Series.Add(parent);
+        }
+        parent.Poster = Or(parent.Poster, item.Poster);
+        parent.Added = Math.Max(parent.Added, item.Added);
+        item.ParentId = parent.Id;
+        parent.PlaylistEpisodes!.Add(item);
+        return true;
     }
 
     private static string Resolve(Uri address, string value) =>

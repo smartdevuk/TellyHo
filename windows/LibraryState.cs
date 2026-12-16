@@ -7,8 +7,57 @@ public sealed record Favourite(string Id, string Source, string Guide, string Na
     public static Favourite From(Channel c) => new(c.Id, c.SourceId, c.EpgId, c.Name, c.Group);
 }
 public sealed record Reminder(string ChannelId, string Title, DateTimeOffset Start);
+public sealed record RecordingPlan(string Id, string ChannelId, string SourceId, string ChannelName,
+    string Title, DateTimeOffset Start, DateTimeOffset End)
+{
+    public bool Manual { get; init; }
+    public DateTimeOffset? Started { get; set; }
+    public string RecordingFolder { get; set; } = "";
+    public string Error { get; set; } = "";
+
+    public static RecordingPlan Create(Channel c, Programme? p, DateTimeOffset now) =>
+        new(Guid.NewGuid().ToString("N"), c.Id, c.SourceId, c.Name,
+            string.IsNullOrWhiteSpace(p?.Title) ? c.Name : p.Title, p?.Start ?? now, p?.End ?? now.AddHours(1))
+        { Manual = p == null };
+
+    public bool Due(DateTimeOffset now) => Error == "" && Start <= now && now < End;
+
+    public bool Overlaps(RecordingPlan other) =>
+        Error == "" && other.Error == "" && Start < End && other.Start < other.End
+        && Start < other.End && other.Start < End;
+
+    public bool Matches(Channel c, Programme? p) =>
+        ChannelId == c.Id && SourceId == c.SourceId && ChannelName == c.Name
+        && (p == null ? Manual : !Manual && Start == p.Start && End == p.End);
+}
 public sealed record Resume(MediaItem Item, long Position, long Duration, DateTimeOffset When);
-public sealed record SavedVideo(MediaItem Item, string FileName, DateTimeOffset When);
+public sealed record SavedVideo(MediaItem Item, string FileName, DateTimeOffset When)
+{
+    public long Bytes { get; init; }
+    public string SeriesTitle { get; init; } = "";
+    public string RecordingFolder { get; init; } = "";
+    public string PendingFolder { get; init; } = "";
+    public string SourceName { get; init; } = "";
+    public string PlexProfileId { get; init; } = "";
+    public string PlexServerId { get; init; } = "";
+    public string PlexSectionId { get; init; } = "";
+    public string PlexKey { get; init; } = "";
+    internal bool IsPlex => PlexProfileId != "" || PlexServerId != "";
+    internal string PlayId => "download:" + (Bytes > 0 && Item.Kind != "recording" ? FileName : Item.Id);
+    private bool SamePlexProfile(Source? source) => source is { Kind: "Plex" }
+        && PlexProfileId != "" && PlexServerId != ""
+        && source.PlexProfileId == PlexProfileId && source.PlexServerId == PlexServerId;
+    internal bool IsDownloadDenied(Source source) => SamePlexProfile(source)
+        && source.PlexDeniedDownloadSections.Contains(PlexSectionId);
+    internal bool AccessibleTo(Source? source) => !IsPlex || source != null
+        && SamePlexProfile(source) && !IsDownloadDenied(source);
+    internal bool Matches(Source? source, MediaItem candidate) => AccessibleTo(source)
+        && candidate.Kind == Item.Kind && candidate.Title == Item.Title
+        && (candidate.Year == "" || Item.Year == "" || candidate.Year == Item.Year)
+        && (candidate.Kind != "episode" || candidate.Season == Item.Season && candidate.Episode == Item.Episode
+            && (IsPlex ? candidate.ParentId.Split(':').Last() == Item.ParentId.Split(':').Last() : candidate.ParentId == Item.ParentId))
+        && (IsPlex ? candidate.Key == PlexKey : candidate.Id == Item.Id && source?.Kind != "Plex");
+}
 public sealed class Preferences
 {
     public List<Source> Sources { get; set; } = [];
@@ -22,6 +71,8 @@ public sealed class Preferences
     public double CompactLeft { get; set; }
     public double CompactTop { get; set; }
     public List<Reminder> Reminders { get; set; } = [];
+    public List<RecordingPlan> Recordings { get; set; } = [];
+    public string RecordingFolder { get; set; } = "";
     public List<Resume> History { get; set; } = [];
     public List<SavedVideo> Offline { get; set; } = [];
     public string Group { get; set; } = "";

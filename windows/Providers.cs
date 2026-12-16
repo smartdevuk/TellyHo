@@ -46,7 +46,7 @@ public static partial class Providers
             case "M3U":
                 progress?.Report("Reading the playlist…");
                 var playlist = await http.ReadAsync(source.Url, (stream, ct) => PlaylistAsync(stream, source, ct), token);
-                library.Channels = playlist.Channels;
+                library = playlist.Library;
                 if (guideUrl == "")
                 {
                     guideUrl = playlist.Guide;
@@ -85,9 +85,18 @@ public static partial class Providers
     {
         token.ThrowIfCancellationRequested();
         Validate(source);
-        if (series.SourceId != source.Id || series.Kind != "series" || series.Key == "" || source.Kind == "M3U")
+        if (series.SourceId != source.Id || series.Kind != "series" || series.Key == "")
         {
             throw new ProviderException("This series is unavailable from this source.");
+        }
+        if (source.Kind == "M3U")
+        {
+            if (series.PlaylistEpisodes is not { Count: > 0 } items)
+            {
+                throw new ProviderException("Refresh this playlist to load its episodes.");
+            }
+            return items.Where(item => item.SourceId == source.Id && item.ParentId == series.Id && item.Kind == "episode")
+                .OrderBy(item => item.Season).ThenBy(item => item.Episode).ToList();
         }
         var http = new ProviderHttp(source, client);
         var episodes = source.Kind == "Plex"

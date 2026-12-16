@@ -29,12 +29,13 @@ if (Test-Path -LiteralPath $target) {
     Remove-Item -LiteralPath $target -Recurse -Force
 }
 
-# Keep playback, seeking, hardware acceleration, subtitle and snapshot modules.
+# Keep playback, seeking, hardware acceleration, subtitle, snapshot and local recording modules.
 # Leave out VLC's application, web UI, scripts, disc access, encoders and streaming servers.
 $folders = 'audio_filter','audio_mixer','audio_output','codec','d3d11','d3d9','demux','packetizer',
     'stream_filter','text_renderer','video_chroma','video_filter','video_output'
 $skip = 'x26410b','qsv','twolame','edummy','demux_chromecast','demuxdump','record','afile','scene'
-$include = 'filesystem','http','https','tcp','attachment','access_concat','gnutls','xml','memory_keystore','subsdelay'
+$recording = 'imem','mux_ts','access_output_file','stream_out_standard'
+$include = @('filesystem','http','https','tcp','attachment','access_concat','gnutls','xml','memory_keystore','subsdelay') + $recording
 $zip = [IO.Compression.ZipFile]::OpenRead($archive)
 try {
     foreach ($entry in $zip.Entries) {
@@ -48,6 +49,8 @@ try {
         $output = Join-Path $target $path
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($output))
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $output)
+        if ($path.StartsWith('plugins/') -and $module -in $recording) { $recording = @($recording -ne $module) }
     }
+    if ($recording) { throw "Missing VideoLAN recording modules: $($recording -join ', ')" }
 } finally { $zip.Dispose() }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets\LibVlcNotices.txt') -Destination $target

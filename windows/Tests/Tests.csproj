@@ -6,6 +6,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Models.cs;../LibraryState.cs;../Provider*.cs;../OfflineTransfer.cs;../Storage.cs;../PlexSignInClient.cs;../OrganiseOrder.cs;../WindowsUpdates.cs" />
+    <Compile Include="../Models.cs;../LibraryState.cs;../Provider*.cs;../OfflineTransfer.cs;../Storage.cs;../PlexSignInClient.cs;../PlexOffline.cs;../OrganiseOrder.cs;../WindowsUpdates.cs" />
   </ItemGroup>
 </Project>

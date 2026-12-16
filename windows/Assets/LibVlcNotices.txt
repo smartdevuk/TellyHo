@@ -1,4 +1,4 @@
-Telly Ho! for Windows uses libVLC 3.0.24 for video and audio playback.
+Telly Ho! for Windows uses libVLC 3.0.24 for playback and local TV recording.
 
 Copyright (C) VideoLAN, the VLC authors and contributors.
 The playback libraries and modules are separate, unmodified DLLs supplied by

@@ -217,7 +217,10 @@ public partial class Shell
         string url = item.Url;
         if (item.SourceId != "" && !ProviderHttp.IsWebUrl(url))
         { Toast("This title has no playable link."); return; }
-        if (transferCts != null && item.SourceId != "" && SourceFor(item.SourceId)?.Kind != "Plex")
+        bool monitor = activeRecording != null && channel?.Id == activeRecording.ChannelId;
+        if (!monitor && activeRecording != null && item.SourceId != "" && SourceFor(item.SourceId)?.Kind != "Plex")
+        { Toast("This IPTV connection is recording. Stop it in Offline before switching channels."); return; }
+        if (!monitor && DownloadingIptv && item.SourceId != "" && SourceFor(item.SourceId)?.Kind != "Plex")
         { Toast("Finish or cancel the offline download before opening a stream."); return; }
         SaveProgress();
         ResetSeek();
@@ -240,7 +243,8 @@ public partial class Shell
         if (channel == null && mode != DisplayMode.Mini) Display(DisplayMode.Full);
         else AlignPlayer();
         RevealControls();
-        Video.Play(url, start, SourceFor(item.SourceId)?.UserAgent);
+        if (item.Kind == "recording-file") Video.PlaySavedRecording(url, start);
+        else Video.Play(url, start, SourceFor(item.SourceId)?.UserAgent, monitor ? RecordingPath(activeRecording!) : null);
         ShowDetails();
         Title = item.Title + "   •   Telly Ho!";
         if (mode == DisplayMode.Normal && view == "Guide") Guide.Focus();
@@ -388,7 +392,7 @@ public partial class Shell
         if (current == null) return;
         var state = Video.State;
         pause.Content = state == PlaybackState.Playing ? "\uE769" : "\uE768";
-        if (state == PlaybackState.Error && !triedTransport && live != null && live.Url.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)
+        if (state == PlaybackState.Error && activeRecording == null && !triedTransport && live != null && live.Url.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)
             && SourceFor(live.SourceId) is { Kind: "Xtream" } source && Video.ErrorMessage?.StartsWith("Playback failed") == true)
         {
             triedTransport = true;
@@ -398,7 +402,7 @@ public partial class Shell
         }
         if (lastState != state)
         {
-            SetThreadExecutionState(state == PlaybackState.Playing ? Continuous | 3 : Continuous);
+            PowerForPlayback(state == PlaybackState.Playing);
             lastState = state;
             if (state == PlaybackState.Playing && live != null)
             {
@@ -444,6 +448,7 @@ public partial class Shell
                 PlaybackState.Opening => "Connecting…",
                 PlaybackState.Buffering => "Buffering…",
                 PlaybackState.Ended => "Finished   ·   Replay",
+                _ when activeRecording != null && live?.Id == activeRecording.ChannelId => $"● REC   ·   {current.Title}   ·   until {activeRecording.End.LocalDateTime:HH:mm}",
                 _ => seekable ? $"{Stamp(Video.PositionMs)} / {Stamp(Video.DurationMs)}    {current.Title}" : current.Title
             };
             PlayingText.ToolTip = PlayingText.Text;
@@ -475,10 +480,11 @@ public partial class Shell
         Video.Stop();
         Player.Visibility = Visibility.Collapsed;
         Guide.PlayingId = null;
-        SetThreadExecutionState(Continuous);
+        PowerForPlayback(false);
         if (mode != DisplayMode.Normal) Display(DisplayMode.Normal);
         Title = "Telly Ho!";
         if (view == "Guide") ShowDetails();
+        if (view == "Offline" && !closing) Downloads();
     }
     async void Snapshot()
     {
@@ -514,6 +520,7 @@ public partial class Shell
         Option(m, "Save frame    Ctrl+S", Snapshot);
         if (live != null)
         {
+            RecordingOption(m, live, LibraryState.At(live, DateTimeOffset.Now));
             Option(m, "Previous channel    Backspace", PreviousChannel);
             foreach (var id in prefs.Recent.Where(id => id != live.Id && channelMap.ContainsKey(id)).Take(6))
             {
@@ -547,6 +554,9 @@ public partial class Shell
         if (nativeStopped) return;
         e.Cancel = true;
         if (closing) return;
+        if (!App.Smoke && !ConfirmExitWithRecordings()) return;
+        if (!App.Smoke && queue.Count > 0 && MessageBox.Show(this, "Closing Telly Ho! cancels unfinished downloads. Completed videos will stay in Offline. Exit anyway?",
+            "Downloads in progress", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         closing = true;
         if (mode == DisplayMode.Mini) RememberCompactBounds();
         SaveProgress();
@@ -556,6 +566,8 @@ public partial class Shell
         clockTimer.Stop();
         SetThreadExecutionState(Continuous);
         await Task.Yield();
+        await downloadPump;
+        await recordingTask;
         try { await Video.StopAsync().WaitAsync(TimeSpan.FromSeconds(4)); } catch (TimeoutException) { }
         Video.Dispose();
         nativeStopped = true;

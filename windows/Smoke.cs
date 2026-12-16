@@ -23,6 +23,7 @@ public partial class Shell
         using var segment = typeof(App).Assembly.GetManifestResourceStream("PlaybackSegment")!;
         var transport = new byte[segment.Length];
         await segment.ReadExactlyAsync(transport, cancel);
+        var liveStart = DateTime.UtcNow;
         while (!cancel.IsCancellationRequested)
         {
             using var client = await server.AcceptTcpClientAsync(cancel);
@@ -44,6 +45,10 @@ public partial class Shell
                 string then = DateTime.UtcNow.AddMinutes(40).ToString("yyyyMMddHHmmss");
                 string? reply = path switch
                 {
+                    "/record.m3u8" => "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:9\n#EXT-X-MEDIA-SEQUENCE:0\n" +
+                        string.Concat(Enumerable.Range(0, 3 + (int)(DateTime.UtcNow - liveStart).TotalSeconds / 9)
+                            .Select(index => $"#EXT-X-DISCONTINUITY\n#EXTINF:9.0,\ntv.ts?{index}\n")),
+                    _ when path.StartsWith("/tv.ts?") => null,
                     "/tv.m3u8" => "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:9\n#EXTINF:9.0,\ntv.ts\n#EXT-X-ENDLIST\n",
                     "/tv.ts" => null,
                     _ when path.StartsWith("/movie/") || path.StartsWith("/live/") || path.StartsWith("/library/parts/") => null,
@@ -54,14 +59,14 @@ public partial class Shell
                     _ when path.Contains("get_series") => "[]",
                     _ => """{"user_info":{"auth":1,"status":"Active"},"server_info":{"timezone":"UTC"}}"""
                 };
-                var bytes = path == "/tv.ts" ? transport : reply == null ? clip : Encoding.UTF8.GetBytes(reply);
+                var bytes = path.StartsWith("/tv.ts") ? transport : reply == null ? clip : Encoding.UTF8.GetBytes(reply);
                 if (start < 0 || start >= bytes.Length) continue;
                 string partial = range ? $"Content-Range: bytes {start}-{bytes.Length - 1}/{bytes.Length}\r\n" : "";
                 string status = range ? "206 Partial Content" : "200 OK";
                 string type = path switch
                 {
-                    "/tv.m3u8" => "application/vnd.apple.mpegurl",
-                    "/tv.ts" => "video/mp2t",
+                    "/tv.m3u8" or "/record.m3u8" => "application/vnd.apple.mpegurl",
+                    _ when path.StartsWith("/tv.ts") => "video/mp2t",
                     _ => reply == null ? "video/mp4" : "text/plain"
                 };
                 var headers = $"HTTP/1.1 {status}\r\n{partial}Accept-Ranges: bytes\r\nContent-Type: {type}\r\nContent-Length: {bytes.Length - start}\r\nConnection: close\r\n\r\n";
@@ -168,6 +173,42 @@ public partial class Shell
                 show();
                 await check;
                 Check(File.Exists(Path.Combine(Storage.Root, name + ".png")), name);
+            }
+            async Task TestRecording(Channel station)
+            {
+                station.Url = new Uri(new Uri(station.Url), "/record.m3u8").AbsoluteUri;
+                var menu = new ContextMenu();
+                RecordingOption(menu, station, null);
+                Check(menu.Items[0] is MenuItem { Header: "Record now…" }, "record on a channel without guide data");
+                var futureShow = new Programme { Title = "Into the night", Start = DateTimeOffset.Now.AddHours(2), End = DateTimeOffset.Now.AddHours(3) };
+                await PanelCheck("Schedule", () => ConfirmRecording(RecordingPlan.Create(station, futureShow, DateTimeOffset.Now)));
+                Check(ScheduleRecording(RecordingPlan.Create(station, futureShow, DateTimeOffset.Now))
+                    && !ScheduleRecording(RecordingPlan.Create(station, futureShow, DateTimeOffset.Now)), "schedule and reject overlapping recordings");
+                prefs = Storage.Load<Preferences>("profile");
+                var now = DateTimeOffset.Now;
+                var plan = RecordingPlan.Create(station, new Programme { Title = "Across the Milky Way", Start = now.AddSeconds(1), End = now.AddSeconds(11) }, now);
+                Check(ScheduleRecording(plan) && activeRecording == null, "schedule future recording");
+                for (int i = 0; i < 20 && activeRecording == null; i++) await Task.Delay(150);
+                Check(activeRecording == plan, "scheduled recording starts from timer");
+                PlayChannel(station);
+                for (int i = 0; i < 45 && Video.PositionMs < 300 && activeRecording != null; i++) await Task.Delay(150);
+                Check(Video.State == PlaybackState.Playing && Video.PositionMs > 0 && activeRecording == plan,
+                    "watch via the active recording file");
+                StopPlayback();
+                await Video.StopAsync();
+                await recordingTask;
+                Check(prefs.Offline.Count(video => video.Item.Kind == "recording") == 1 && plan.Error == "", "timed recording saved");
+                var manual = RecordingPlan.Create(station, null, DateTimeOffset.Now);
+                PlayChannel(station);
+                Check(ScheduleRecording(manual) && activeRecording == manual, "record now on an open channel");
+                for (int i = 0; i < 60 && Video.PositionMs < 300 && activeRecording != null; i++) await Task.Delay(150);
+                Check(Video.State == PlaybackState.Playing && Video.PositionMs > 0 && activeRecording == manual, "record now keeps live preview");
+                CancelRecording(manual);
+                await recordingTask;
+                StopPlayback();
+                await Video.StopAsync();
+                Check(prefs.Offline.Count(video => video.Item.Kind == "recording") == 2
+                    && prefs.Recordings.Count == 1 && !Directory.EnumerateFiles(Storage.Downloads, "*.part").Any(), "stop early and keep the captured video");
             }
             void ChooseProvider(string kind)
             {
@@ -289,7 +330,21 @@ public partial class Shell
                 groups.SelectedIndex = 2;
             });
             Check(prefs.Favourites.Count == 0, "cancel staged changes");
-            await PanelCheck("Episodes", () => OpenMedia(series[1]));
+            var catalogue = new Source { Id = "catalogue", Kind = "M3U", Name = "Studio", Url = "https://example.test/catalogue" };
+            prefs.Sources.Add(catalogue);
+            var testShow = new MediaItem { SourceId = catalogue.Id, Title = "Orbit", Key = "orbit", Id = "orbit",
+                Kind = "series", Poster = "art:series", Group = "Documentary", Year = "2026",
+                Description = "A voyage from our own skies to the edges of the solar system.", PlaylistEpisodes = [] };
+            string[] episodeNames = ["A new horizon", "The far side", "The ice giants", "First light"];
+            for (int index = 0; index < episodeNames.Length; index++)
+                testShow.PlaylistEpisodes.Add(new MediaItem { Id = "sample:" + index, Title = episodeNames[index], SourceId = catalogue.Id,
+                    Kind = "episode", ParentId = testShow.Id, Season = 1, Episode = index + 1, Url = catalogue.Url });
+            await PanelCheck("Episodes", () => OpenMedia(testShow), popup =>
+            {
+                var batch = (Button)popup.FindName("SaveSeason");
+                Check(batch.IsEnabled && batch.IsVisible && batch.ActualWidth > 60, "season action available for a selected episode");
+            });
+            prefs.Sources.Remove(catalogue);
             await PanelCheck("Shortcuts", Help);
             await PanelCheck("Licences", ShowSoftwareLicences);
             var originalGroups = Groups.ItemsSource;
@@ -442,7 +497,7 @@ public partial class Shell
             Check(mode == DisplayMode.Normal && view == "Films" && prefs.History.Any(r => r.Item.Id == films[0].Id && r.Position >= 7000), "film resume and return");
             using var server = new TcpListener(IPAddress.Loopback, 0);
             server.Start();
-            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(70));
             var clip = await File.ReadAllBytesAsync(Path.Combine(Storage.Root, "Signal-1.mp4"));
             var serve = Task.Run(() => ServeFixture(server, clip, stop.Token));
             var fake = new Source { Name = "Sample library", Url = "http://" + server.LocalEndpoint, Username = "sample", Password = "demo" };
@@ -498,10 +553,74 @@ public partial class Shell
             Check(Math.Abs(Video.PositionMs - Video.DurationMs * .2) < 2000, "HTTP seek backwards");
             StopPlayback();
             await Video.StopAsync();
-            var saved = await OfflineTransfer.SaveAsync(fake, films[0], new Progress<double>(), stop.Token);
-            Check(File.ReadAllBytes(Path.Combine(Storage.Downloads, saved.FileName)).SequenceEqual(clip), "offline copy byte-for-byte");
+            var episode = new MediaItem { Id = fake.Id + ":episode:1", SourceId = fake.Id, Kind = "episode",
+                Title = "A new horizon", Season = 1, Episode = 1, Url = films[0].Url };
+            var bad = new MediaItem { Id = "invalid", SourceId = fake.Id, Title = "Broken file", Url = fake.Url + "/tv.m3u8" };
+            QueueDownloads([films[0], films[0]]);
+            QueueDownloads([bad, episode], "Orbit");
+            Download(films[0]);
+            Check(queue.Count == 3 && DownloadingIptv, "queue reserves one provider slot and prevents duplicates");
+            Navigate("Offline");
+            await downloadPump;
+            Check(failedDownloads.Count == 1 && failedDownloads[0].Request.Item == bad && !DownloadingIptv,
+                "failed item does not block the queue");
+            failedDownloads.Clear();
+            await TestRecording(channels[0]);
             stop.Cancel();
             try { await serve; } catch (OperationCanceledException) { }
+            server.Stop();
+            prefs = Storage.Load<Preferences>("profile");
+            var saved = SavedCopy(episode)!;
+            Check(prefs.Offline.Count == 4 && saved.SeriesTitle == "Orbit" && saved.Item.Url == "" &&
+                prefs.Offline.Where(file => file.Item.Kind != "recording").All(file => File.ReadAllBytes(VideoPath(file)).SequenceEqual(clip)), "offline library persisted byte-for-byte");
+            Navigate("Settings");
+            var settingsScroll = Page.Children.OfType<ScrollViewer>().Single();
+            settingsScroll.ScrollToBottom();
+            Notice.Visibility = Visibility.Collapsed;
+            await Capture("RecordingSettings");
+            Width = 1200; Height = 790;
+            Navigate("Offline");
+            Notice.Visibility = Visibility.Collapsed;
+            await Capture("OfflineReady");
+            PlaySaved(prefs.Offline.First(video => video.Item.Kind == "recording"));
+            for (int i = 0; i < 40 && Video.PositionMs < 300; i++) await Task.Delay(130);
+            Check(Video.State == PlaybackState.Playing && Video.PositionMs > 0 && Video.AudioTracks.Any(t => t.Id >= 0), "recorded audio and video offline");
+            StopPlayback();
+            await Video.StopAsync();
+            var folder = Directory.CreateDirectory(Path.Combine(Storage.Root, "TV archive")).FullName;
+            Check(CheckFolder(folder) == folder && !Directory.EnumerateFileSystemEntries(folder).Any(), "check recording folder without leaving probe files");
+            if (Environment.GetEnvironmentVariable("TELLYHO_SMOKE_LOOPBACK_SHARE") == "1")
+            {
+                folder = @"\\localhost\" + folder[0] + "$" + folder[2..];
+                Check(await Task.Run(() => CheckFolder(folder)) == folder, "Windows loopback share is writable");
+            }
+            var pending = prefs.Offline.Last(video => video.Item.Kind == "recording");
+            var move = pending with { PendingFolder = Path.Combine(folder, "unavailable") };
+            prefs.Offline[prefs.Offline.IndexOf(pending)] = move;
+            await ArchiveRecording(move);
+            Check(IsComplete(move) && prefs.Offline.Contains(move), "retain playable local recording if destination is unavailable");
+            Directory.CreateDirectory(move.PendingFolder);
+            await ArchiveRecording(move);
+            prefs = Storage.Load<Preferences>("profile");
+            var moved = prefs.Offline.Single(video => video.RecordingFolder != "");
+            Check(IsComplete(moved) && !File.Exists(VideoPath(pending)) && moved.PlayId == pending.PlayId, "recording moved with stable playback history");
+            PlaySaved(moved);
+            for (int i = 0; i < 50 && Video.PositionMs < 300; ++i) await Task.Delay(130);
+            Check(Video.State == PlaybackState.Playing && Video.PositionMs > 0 && Video.CanSeek && Video.DurationMs > 0,
+                "play from custom recording folder " + Video.State + " duration " + Video.DurationMs);
+            StopPlayback();
+            await Video.StopAsync();
+            PlaySaved(saved);
+            for (int i = 0; i < 50 && Video.PositionMs < 300; i++) await Task.Delay(120);
+            Check(Video.State == PlaybackState.Playing && Video.PositionMs > 0 && Video.CanSeek && current?.Kind == "file",
+                "local playback and seeking after the provider is shut down");
+            Video.Seek(8000);
+            for (int i = 0; i < 25 && Video.PositionMs < 7000; i++) await Task.Delay(120);
+            StopPlayback();
+            await Video.StopAsync();
+            Check(prefs.History.Any(h => h.Item.Id == saved.PlayId && h.Position >= 7000), "download resume after stopping");
+            File.WriteAllBytes(VideoPath(saved), [1]);
+            Check(SavedCopy(episode) == null && !IsComplete(saved), "truncated files are not ready");
         }
         catch (Exception e)
         {

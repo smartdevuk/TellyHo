@@ -131,6 +131,8 @@ public partial class Shell
         Preference("Refresh providers daily", "Check for new channels, programmes and titles every 24 hours while the app is open.", "\uE72C",
             prefs.AutoRefresh, value => prefs.AutoRefresh = value);
         AddWindowsUpdates(stack);
+        Heading("Recordings", 22);
+        RecordingSettings(stack);
         if (!VideoSurface.VlcInstalled) stack.Children.Add(VlcPrompt());
         var licences = ButtonFor("Software licences", ShowSoftwareLicences, "Flat");
         licences.HorizontalAlignment = HorizontalAlignment.Left;
@@ -203,6 +205,7 @@ public partial class Shell
 
     void EditSource(Source? existing = null, string kindToAdd = "Xtream")
     {
+        if (existing != null && SourceBusy(existing)) return;
         if (!ready || sourceOperation != null)
         {
             Toast("Wait for the current library update to finish.");
@@ -406,6 +409,8 @@ public partial class Shell
             {
                 var linked = SignInToPlex(dialog, existing);
                 if (linked == null) return;
+                if (existing?.PlexProfileId == linked.PlexProfileId && existing.PlexServerId == linked.PlexServerId)
+                    linked.PlexDeniedDownloadSections = existing.PlexDeniedDownloadSections;
                 source = linked;
             }
             else
@@ -523,6 +528,10 @@ public partial class Shell
             if (closing) return "The app is closing.";
             if (previous != null && !sameAccount)
             {
+                failedDownloads.RemoveAll(x => x.Request.Source.Id == source.Id);
+                foreach (var plan in prefs.Recordings.Where(p => p.SourceId == source.Id && p != activeRecording && p.Error == ""))
+                    plan.Error = "Provider changed. Schedule this programme again from the updated guide.";
+                RecordingsChanged();
                 if (current?.SourceId == source.Id) StopPlayback();
                 if (!sameProfile) prefs.History.RemoveAll(h => h.Item.SourceId == source.Id);
                 else
@@ -552,6 +561,7 @@ public partial class Shell
             if (index < 0) prefs.Sources.Add(source);
             else prefs.Sources[index] = source;
             Rebuild();
+            if (view == "Offline") Downloads();
             Save();
             return null;
         }
@@ -606,11 +616,12 @@ public partial class Shell
 
     void RemoveSource(Source source)
     {
-        if (sourceOperation != null || editingSource) return;
+        if (sourceOperation != null || editingSource || SourceBusy(source)) return;
         var dialog = Dialog("Remove provider?", 490, 285, out var body);
         var stack = new StackPanel();
         stack.Children.Add(Label(source.Name, 17, White, true));
-        stack.Children.Add(Text("This removes its connection, library, favourites, reminders and viewing history from this PC. Offline videos stay saved."));
+        stack.Children.Add(Text("This removes its connection, library, favourites, reminders, schedules and viewing history from this PC. " +
+            (source.Kind == "Plex" ? "Saved Plex videos need this profile and server to play again." : "Offline videos stay saved.")));
         var buttons = Row();
         buttons.Margin = new Thickness(0, 12, 0, 0);
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
@@ -631,6 +642,9 @@ public partial class Shell
                 return;
             }
             ForgetSourceState(source.Id);
+            failedDownloads.RemoveAll(x => x.Request.Source.Id == source.Id);
+            prefs.Recordings.RemoveAll(plan => plan.SourceId == source.Id);
+            RecordingsChanged();
             prefs.Sources.Remove(source);
             libraries.Remove(source.Id);
             sourceErrors.Remove(source.Id);

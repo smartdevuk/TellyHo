@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace TellyHo;
 
-internal sealed class PlexSignInClient(string clientId, HttpClient? client = null)
+internal sealed partial class PlexSignInClient(string clientId, HttpClient? client = null)
 {
     private const string Plex = "https://plex.tv/api/v2";
     private const string Clients = "https://clients.plex.tv/api/v2";
@@ -30,14 +30,18 @@ internal sealed class PlexSignInClient(string clientId, HttpClient? client = nul
 
     internal sealed record Profile(string Id, string Uuid, string Name, bool Locked, string Role);
 
-    internal sealed class Server(string id, string name, bool owned, string[] origins, string accessToken, Profile profile)
+    internal sealed class Server(string id, string name, bool owned, string ownerId, bool home, string[] origins,
+        string accessToken, Profile profile, string accountToken)
     {
         internal string Id { get; } = id;
         internal string Name { get; } = name;
         internal bool Owned { get; } = owned;
+        internal string OwnerId { get; } = ownerId;
+        internal bool Home { get; } = home;
         internal string[] Origins { get; } = origins;
         internal string AccessToken { get; } = accessToken;
         internal Profile Profile { get; } = profile;
+        internal string AccountToken { get; } = accountToken;
     }
 
     private string approval = "";
@@ -47,7 +51,7 @@ internal sealed class PlexSignInClient(string clientId, HttpClient? client = nul
     private static string Field(JsonElement row, string name) =>
         row.ValueKind == JsonValueKind.Object && row.TryGetProperty(name, out var value)
             && value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False
-            ? value.ToString() : "";
+            ? value.ToString().Trim() : "";
     private static string Credential(JsonElement row, string name) =>
         row.ValueKind == JsonValueKind.Object && row.TryGetProperty(name, out var value)
             && value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
@@ -70,21 +74,27 @@ internal sealed class PlexSignInClient(string clientId, HttpClient? client = nul
         && Regex.IsMatch(value, @"\Ahttps://(?:[a-zA-Z0-9-]+\.)+plex\.direct(?::[0-9]{1,5})?\z")
         && Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Port is > 0 and <= 65535;
 
-    private async Task<JsonElement> RequestAsync(string url, CancellationToken token, string? access = null,
-        bool post = false, bool probe = false, bool unlocking = false, bool polling = false)
+    private HttpRequestMessage CreateRequest(string url, string? access, bool post = false)
     {
-        token.ThrowIfCancellationRequested();
         if (!IsKey(clientId) || access != null && !IsToken(access)) throw new ProviderException(Invalid);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(probe ? 4 : 20));
-        using var request = new HttpRequestMessage(post ? HttpMethod.Post : HttpMethod.Get, url);
-        request.Headers.Add("Accept", "application/json");
+        var request = new HttpRequestMessage(post ? HttpMethod.Post : HttpMethod.Get, url);
         request.Headers.Add("X-Plex-Product", Product);
         request.Headers.Add("X-Plex-Client-Identifier", clientId);
         request.Headers.Add("X-Plex-Version", typeof(PlexSignInClient).Assembly.GetName().Version!.ToString(3));
         request.Headers.Add("X-Plex-Platform", "Windows");
         request.Headers.Add("X-Plex-Device", "Windows");
         if (access != null) request.Headers.Add("X-Plex-Token", access);
+        return request;
+    }
+
+    private async Task<JsonElement> RequestAsync(string url, CancellationToken token, string? access = null,
+        bool post = false, bool probe = false, bool unlocking = false, bool polling = false)
+    {
+        token.ThrowIfCancellationRequested();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(probe ? 4 : 20));
+        using var request = CreateRequest(url, access, post);
+        request.Headers.Add("Accept", "application/json");
         try
         {
             using var response = await (client ?? SharedClient).SendAsync(request, timeout.Token).ConfigureAwait(false);
@@ -189,6 +199,11 @@ internal sealed class PlexSignInClient(string clientId, HttpClient? client = nul
                 throw new ProviderException("Plex returned a different profile. Please sign in again.");
         }
 
+        return await DiscoverAsync(profile, access, token).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<Server>> DiscoverAsync(Profile profile, string access, CancellationToken token)
+    {
         // Discover only the selected profile’s resources. Its account token never goes to a media server.
         var resources = await RequestAsync($"{Clients}/resources?includeHttps=1&includeRelay=1&includeIPv6=1",
             token, access).ConfigureAwait(false);
@@ -205,7 +220,8 @@ internal sealed class PlexSignInClient(string clientId, HttpClient? client = nul
                 .Select(item => Field(item, "uri").TrimEnd('/')).Where(IsOrigin).Distinct().Take(12).ToArray();
             if (origins.Length == 0) continue;
             string name = DisplayName(row, 80, "name");
-            choices.Add(new Server(id, name == "" ? "Plex" : name, Flag(row, "owned") == true, origins, serverToken, profile));
+            choices.Add(new Server(id, name == "" ? "Plex" : name, Flag(row, "owned") == true, Field(row, "ownerId"),
+                Flag(row, "home") == true, origins, serverToken, profile, access));
         }
         if (choices.Count == 0)
             throw new ProviderException("No secure servers found. Check that this profile has access to a Plex server with secure connections.");
@@ -233,6 +249,7 @@ internal sealed class PlexSignInClient(string clientId, HttpClient? client = nul
                     Url = origin,
                     Name = server.Name,
                     Password = server.AccessToken,
+                    PlexAccountToken = server.AccountToken,
                     PlexProfile = server.Profile.Name,
                     PlexProfileId = server.Profile.Id,
                     PlexServerId = server.Id

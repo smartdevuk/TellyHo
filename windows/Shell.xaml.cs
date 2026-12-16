@@ -207,12 +207,13 @@ public partial class Shell : Window
         if (prefs.Sources.Count == 0) ForgetSourceState("demo");
         Rebuild();
         Navigate(InitialPage());
+        RestoreRecordings();
         Tick();
         clockTimer.Start();
 #if SMOKE_TESTS
         if (App.Smoke) { await RunSmoke(); return; }
 #endif
-        if (prefs.AutoPlay && channelMap.TryGetValue(prefs.Recent.FirstOrDefault() ?? "", out var c)) PlayChannel(c);
+        if (prefs.AutoPlay && activeRecording == null && channelMap.TryGetValue(prefs.Recent.FirstOrDefault() ?? "", out var c)) PlayChannel(c);
         await AutoUpdate();
     }
     void Save()
@@ -226,6 +227,7 @@ public partial class Shell : Window
     {
         Clock.Text = DateTime.Now.ToString("HH:mm");
         ShowClockControls();
+        if (ready && !closing) CheckRecordings();
         if (ticks++ % 30 != 0 || !ready) return;
         Guide.Tick();
         ShowDetails();
@@ -253,12 +255,13 @@ public partial class Shell : Window
 
     void RefreshStatus()
     {
-        Status.Text = job != "" ? job : transfer != "" ? transfer : prefs.Sources.Count == 0 ? "No providers connected" :
+        Status.Text = activeRecording is { } plan ? $"●  Recording   ·   {plan.Title}   ·   until {plan.End.LocalDateTime:HH:mm}" :
+            job != "" ? job : transfer != "" ? transfer : prefs.Sources.Count == 0 ? "No providers connected" :
             $"{prefs.Sources.Count} connected    ·    {channels.Count:N0} channels    ·    {films.Count:N0} films    ·    {series.Count:N0} series" +
             (prefs.Sources.Any(s => s.NeedsAttention) ? "    ·    Check settings" : "");
     }
 
-    string InitialPage() => prefs.Sources.Count == 0 && libraries.Count == 0 ? "Welcome" :
+    string InitialPage() => prefs.Sources.Count == 0 && libraries.Count == 0 ? (prefs.Offline.Count > 0 ? "Offline" : "Welcome") :
         channels.Count == 0 && (films.Count != 0 || series.Count != 0) ? (films.Count > 0 ? "Films" : "Series") : "Guide";
 
     void Navigate(string section)
@@ -267,6 +270,8 @@ public partial class Shell : Window
         if (mode != DisplayMode.Normal) Display(DisplayMode.Normal);
         if (section == "Guide" && prefs.Sources.Count == 0 && libraries.Count == 0) section = "Welcome";
         view = section;
+        progressBar = null;
+        progressText = null;
         foreach (var (name, button) in navigation) Highlight(button, name == section);
         Highlight(Gear, view == "Settings");
         bool grid = section == "Guide";

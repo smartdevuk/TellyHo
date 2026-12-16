@@ -41,6 +41,22 @@ public static partial class Providers
                 Failed(library, section, error);
             }
         }
+        // Only an explicit Directory permission changes a saved library's access.
+        // MediaContainer flags apply to the entire collection, not individual videos.
+        if (library.Films.Count + library.Series.Count == 0) return;
+        var denied = source.PlexDeniedDownloadSections.ToHashSet();
+        foreach (var directory in sections.Elements("Directory"))
+        {
+            if ((string?)directory.Attribute("type") is not ("movie" or "show")) continue;
+            string key = (string?)directory.Attribute("key") ?? "";
+            if (key.Length == 0 || !key.All(char.IsAsciiDigit)) continue;
+            switch (((string?)directory.Attribute("allowSync"))?.Trim().ToLowerInvariant())
+            {
+                case "0" or "false": denied.Add(key); break;
+                case "1" or "true": denied.Remove(key); break;
+            }
+        }
+        source.PlexDeniedDownloadSections = denied.ToArray();
     }
 
     private static async Task<List<MediaItem>> PlexItemsAsync(ProviderHttp http, Source source, string path,

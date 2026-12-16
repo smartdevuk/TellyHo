@@ -414,28 +414,41 @@ public partial class Shell
         metadata.Children.Add(summary);
 
         MediaItem? selected = show ? null : item;
+        List<MediaItem> available = [];
         bool save = false;
+        bool season = false;
         void Choose(bool download)
         {
             if (selected == null) return;
             save = download;
             dialog.DialogResult = true;
         }
-        var actions = Row();
+        var actions = new WrapPanel();
         actions.Margin = new Thickness(0, 16, 0, 0);
         DockPanel.SetDock(actions, Dock.Bottom);
         detail.Children.Add(actions);
         var play = ButtonFor("Play", () => Choose(false), "Primary");
         play.MinWidth = 100;
         actions.Children.Add(play);
-        if (provider?.Kind is "Xtream" or "M3U" && item.Kind is "film" or "episode" or "series")
+        var offline = ButtonFor("Save offline", () => Choose(true));
+        var batch = ButtonFor("Save season", () => { season = true; Choose(true); }, "Flat", "Queue all unsaved episodes in this season");
+        if (provider?.Kind is "Xtream" or "M3U" or "Plex" && item.Kind is "film" or "episode" or "series")
         {
-            actions.Children.Add(ButtonFor("Save offline", () => Choose(true)));
+            actions.Children.Add(offline);
+            if (show)
+            {
+                actions.Children.Add(batch);
+                NameScope.SetNameScope(dialog, new NameScope());
+                dialog.RegisterName("SaveSeason", batch);
+            }
         }
         void SelectItem(MediaItem? value)
         {
             selected = value;
             actions.IsEnabled = selected != null;
+            bool queued = selected != null && InQueue(selected);
+            offline.Content = queued ? "Queued" : selected != null && SavedCopy(selected) != null ? "Play offline" : "Save offline";
+            offline.IsEnabled = !queued;
             var resume = prefs.History.Find(h => h.Item.Id == selected?.Id);
             play.Content = resume != null ? "Resume at " + Stamp(resume.Position) :
                 show ? "Play episode" : "Play film";
@@ -462,6 +475,7 @@ public partial class Shell
                 {
                     List<MediaItem> items = provider != null ? await Providers.EpisodesAsync(provider, item, cancel.Token) : [];
                     if (cancel.IsCancellationRequested) return;
+                    available = items;
                     episodes.Children.Clear();
                     if (items.Count == 0)
                         episodes.Children.Add(Text("No episodes are available from this provider."));
@@ -489,7 +503,10 @@ public partial class Shell
         }
         if (dialog.ShowDialog() == true && selected != null)
         {
-            if (save) Download(selected);
+            if (season) QueueDownloads(available.Where(episode => episode.Season == selected.Season).OrderBy(episode => episode.Episode),
+                item.Title, item.Poster, confirmSeason: true);
+            else if (save && SavedCopy(selected) is { } local) PlaySaved(local);
+            else if (save) QueueDownloads([selected], show ? item.Title : "", item.Poster);
             else PlayMedia(selected);
         }
     }

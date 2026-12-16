@@ -84,4 +84,38 @@ public static class Art
     {
         image.Source = Get(uri, size, () => image.Source = Get(uri, size));
     }
+    // Save only a small, re-encoded copy of an already loaded poster. No provider URLs
+    // or image metadata need to be used when the library is opened offline.
+    internal static void SaveCover(string uri, string file)
+    {
+        if (!Images.TryGetValue("420|" + uri, out var image) || image == null) return;
+        try
+        {
+            double scale = Math.Min(120d / image.PixelWidth, 200d / image.PixelHeight);
+            var small = new TransformedBitmap(image, new ScaleTransform(scale, scale));
+            var encoder = new JpegBitmapEncoder { QualityLevel = 86 };
+            encoder.Frames.Add(BitmapFrame.Create(small));
+            using var output = File.Create(Path.ChangeExtension(file, ".jpg"));
+            encoder.Save(output);
+        }
+        catch (Exception) { /* A missing cover never invalidates a completed video. */ }
+    }
+    internal static ImageSource? Cover(string file)
+    {
+        string path = Path.ChangeExtension(file, ".jpg");
+        if (!File.Exists(path)) return null;
+        try
+        {
+            using var input = File.OpenRead(path);
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.StreamSource = input;
+            image.DecodePixelWidth = 104;
+            image.EndInit();
+            image.Freeze();
+            return image;
+        }
+        catch (Exception) { return null; }
+    }
 }

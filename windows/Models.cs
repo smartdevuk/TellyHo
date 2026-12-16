@@ -14,6 +14,8 @@ public sealed class Source
     public string PlexProfile { get; set; } = "";
     public string PlexProfileId { get; set; } = "";
     public string PlexServerId { get; set; } = "";
+    public string PlexAccountToken { get; set; } = "";
+    public string[] PlexDeniedDownloadSections { get; set; } = [];
     public string UserAgent { get; set; } = "";
     public string GuideUrl { get; set; } = "";
     public string TimeZone { get; set; } = "UTC";
@@ -66,6 +68,8 @@ public sealed class MediaItem
     public int Season { get; set; }
     public int Episode { get; set; }
     public long Added { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<MediaItem>? PlaylistEpisodes { get; set; }
 
     internal static int RatingTenths(string? text)
     {

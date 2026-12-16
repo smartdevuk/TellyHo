@@ -14,7 +14,7 @@ public enum PlaybackState { Idle, Opening, Buffering, Playing, Paused, Stopped, 
 
 public sealed record VideoTrack(int Id, string Name);
 
-public sealed class VideoSurface : HwndHost
+public sealed partial class VideoSurface : HwndHost
 {
     private const string PlaybackError = "Playback failed. Check the source and connection, then try again.";
     private const string InstallError = "The playback engine couldn’t start. Run the Telly Ho! installer again and choose Repair.";
@@ -110,13 +110,19 @@ public sealed class VideoSurface : HwndHost
         set => Control(handle => Vlc.libvlc_video_set_spu(handle, value));
     }
 
-    public void Play(string url, long startMs = 0, string? userAgent = null)
+    public void Play(string url, long startMs = 0, string? userAgent = null, string? recording = null) =>
+        BeginPlayback(url, startMs, userAgent, recording, savedRecording: false);
+
+    internal void PlaySavedRecording(string path, long startMs = 0) =>
+        BeginPlayback(path, startMs, null, null, savedRecording: true);
+
+    private void BeginPlayback(string url, long startMs, string? userAgent, string? recording, bool savedRecording)
     {
         VerifyAccess();
         ObjectDisposedException.ThrowIf(disposed, this);
         Reset(PlaybackState.Opening);
         PositionMs = Math.Max(0, startMs);
-        pendingPlay = () => Open(url, startMs, userAgent);
+        pendingPlay = () => Open(url, startMs, userAgent, recording, savedRecording);
         if (window != 0)
         {
             StartPending();
@@ -131,7 +137,7 @@ public sealed class VideoSurface : HwndHost
         start?.Invoke();
     }
 
-    private void Open(string url, long startMs, string? userAgent)
+    private void Open(string url, long startMs, string? userAgent, string? recording, bool savedRecording)
     {
         int request = generation;
         nint target = window;
@@ -153,12 +159,17 @@ public sealed class VideoSurface : HwndHost
                 {
                     return;
                 }
-                error = StartPlayer(target, url, startMs, userAgent, level, silent, rate);
+                error = StartPlayer(target, url, startMs, userAgent, level, silent, rate, recording, savedRecording, request);
             }
             catch (Exception ex) when (ex is TypeInitializationException or DllNotFoundException
                 or BadImageFormatException or EntryPointNotFoundException)
             {
                 error = InstallError;
+            }
+            catch (Exception ex) when (savedRecording && ex is IOException or UnauthorizedAccessException
+                or ArgumentException or NotSupportedException)
+            {
+                error = RecordingUnavailable;
             }
             if (error != null)
             {
@@ -178,11 +189,13 @@ public sealed class VideoSurface : HwndHost
     }
 
     private string? StartPlayer(nint target, string url, long startMs, string? userAgent,
-        int level, bool silent, float rate)
+        int level, bool silent, float rate, string? recording, bool savedRecording, int request)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || url.Any(char.IsControl)
+        Uri? uri = null;
+        if (!savedRecording && (!Uri.TryCreate(url, UriKind.Absolute, out uri) || url.Any(char.IsControl)
             || uri.Scheme is not ("http" or "https" or "file") || uri.UserInfo.Length != 0
-            || (uri.IsFile && (uri.Host.Length != 0 || uri.IsUnc || !Path.IsPathFullyQualified(uri.LocalPath))))
+            || (uri.IsFile && (uri.Host.Length != 0 || uri.IsUnc || !LocalDrivePath(uri.LocalPath)))
+            || (recording != null && !LocalDrivePath(recording))))
         {
             return "This video address is invalid or unsupported.";
         }
@@ -195,12 +208,13 @@ public sealed class VideoSurface : HwndHost
                 return InstallError;
             }
         }
-        nint media = uri.IsFile
+        nint media = savedRecording ? OpenSavedRecording(url, request)
+            : recording != null ? OpenRecording(recording, request) : uri!.IsFile
             ? Vlc.libvlc_media_new_path(instance, uri.LocalPath)
             : Vlc.libvlc_media_new_location(instance, uri.AbsoluteUri);
         if (media == 0)
         {
-            return PlaybackError;
+            return savedRecording ? RecordingUnavailable : PlaybackError;
         }
         try
         {
@@ -208,7 +222,12 @@ public sealed class VideoSurface : HwndHost
             {
                 Vlc.libvlc_media_add_option(media, ":start-time=" + (startMs / 1000m).ToString(CultureInfo.InvariantCulture));
             }
-            if (!uri.IsFile)
+            if (recording != null || savedRecording)
+            {
+                Vlc.libvlc_media_add_option(media, ":demux=ts");
+                if (savedRecording) Vlc.libvlc_media_add_option(media, ":no-sub-autodetect-file");
+            }
+            else if (!uri!.IsFile)
             {
                 var agent = string.IsNullOrWhiteSpace(userAgent) ? "TellyHo/1.0 Windows" : userAgent.Trim();
                 if (agent.Length > 256 || agent.Any(c => c is < ' ' or > '~'))
@@ -408,6 +427,7 @@ public sealed class VideoSurface : HwndHost
 
     private void ReleasePlayer()
     {
+        recordingReader?.Stop();
         if (player != 0)
         {
             Vlc.libvlc_media_player_stop(player);
@@ -415,6 +435,9 @@ public sealed class VideoSurface : HwndHost
             player = 0;
             GC.KeepAlive(onEvent);
         }
+        recordingReader?.Dispose();
+        recordingReader = null;
+        CloseSavedRecording();
     }
 
     private void Release()
@@ -570,10 +593,13 @@ public sealed class VideoSurface : HwndHost
             NativeLibrary.SetDllImportResolver(typeof(Vlc).Assembly, (name, _, _) => name == Library ? module : 0);
         }
 
-        internal static nint Create()
+        internal static nint Create(bool recording = false)
         {
             string[] arguments = ["--ignore-config", "--quiet", "--no-osd", "--no-video-title-show",
                 "--no-snapshot-preview", "--no-metadata-network-access", "--sub-language=none"];
+            if (recording)
+                arguments = [.. arguments, "--no-interact", "--no-playlist-autostart", "--no-auto-preparse",
+                    "--no-sub-autodetect-file", "--no-sout-display", "--no-sout-keep"];
             return libvlc_new(arguments.Length, arguments);
         }
 

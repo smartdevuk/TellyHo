@@ -17,7 +17,7 @@ public static class OfflineTransfer
         ConnectTimeout = TimeSpan.FromSeconds(15),
         PooledConnectionLifetime = TimeSpan.FromMinutes(5)
     })
-    { Timeout = Timeout.InfiniteTimeSpan };
+    { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = 8 * 1024 * 1024 };
 
     public static Task<SavedVideo> SaveAsync(Source source, MediaItem item, IProgress<double> progress, CancellationToken token) =>
         Task.Run(() => SaveAsync(source, item, progress, token, Client, Storage.Downloads), token);
@@ -26,11 +26,8 @@ public static class OfflineTransfer
         CancellationToken token, HttpClient client, string folder)
     {
         token.ThrowIfCancellationRequested();
-        if (source.Kind == "Plex")
-        {
-            throw new ProviderException("Plex download permission cannot be verified on this device.");
-        }
-        if (source.Kind is not ("Xtream" or "M3U") || item.SourceId != source.Id
+        if (source.Kind is not ("Xtream" or "M3U" or "Plex") || item.SourceId != source.Id
+            || source.Kind == "Plex" && item.Kind is not ("film" or "episode")
             || item.Kind is not ("film" or "episode" or "catchup" or "archive") || !ProviderHttp.IsWebUrl(item.Url))
         {
             throw new ProviderException("Choose a film, episode or catch-up programme with a direct video link.");
@@ -42,11 +39,14 @@ public static class OfflineTransfer
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(IdleTimeout);
             var ct = timeout.Token;
-            using var response = await OpenAsync(client, new Uri(item.Url), source.UserAgent, ct);
+            var (download, sectionId) = source.Kind == "Plex"
+                ? await PlexOffline.OpenAsync(source, item, client, ct)
+                : (await OpenAsync(client, new Uri(item.Url), source.UserAgent, ct), "");
+            using var response = download;
             var headers = response.Content.Headers;
             long? length = headers.ContentLength;
             string type = headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
-            if (length == 0 || headers.ContentRange != null || type.StartsWith("text/", StringComparison.Ordinal)
+            if (response.StatusCode != HttpStatusCode.OK || length == 0 || headers.ContentRange != null || type.StartsWith("text/", StringComparison.Ordinal)
                 || type.Contains("html") || type.Contains("xml") || type.Contains("json") || type.Contains("mpegurl")
                 || headers.ContentEncoding.Any(value => !value.Equals("identity", StringComparison.OrdinalIgnoreCase)))
             {
@@ -114,10 +114,19 @@ public static class OfflineTransfer
                 Year = item.Year,
                 Description = item.Description,
                 Rating = item.Rating,
+                ImdbRating = item.ImdbRating,
                 Added = item.Added,
                 Season = item.Season,
                 Episode = item.Episode
-            }, name, DateTimeOffset.UtcNow);
+            }, name, DateTimeOffset.UtcNow)
+            {
+                Bytes = written,
+                SourceName = source.Name,
+                PlexProfileId = source.Kind == "Plex" ? source.PlexProfileId : "",
+                PlexServerId = source.Kind == "Plex" ? source.PlexServerId : "",
+                PlexSectionId = sectionId,
+                PlexKey = source.Kind == "Plex" ? item.Key : ""
+            };
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException
             or OperationCanceledException or ArgumentException or FormatException or NotSupportedException)

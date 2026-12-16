@@ -86,6 +86,7 @@ public sealed class Timeline : FrameworkElement
     public Channel? SelectedChannel => row < channels.Count ? channels[row] : null;
     public Programme? SelectedProgramme { get; private set; }
     public bool ShowFavouriteBadges { get; set; } = true;
+    public HashSet<(string Channel, DateTimeOffset Start)> Scheduled { get; set; } = [];
     public string? PlayingId
     {
         get => playingId;
@@ -558,8 +559,11 @@ public sealed class Timeline : FrameworkElement
                 : live ? OnAir : slot.End <= now ? Past : Later;
             var colour = selected ? Ink : slot.Show == null || slot.End <= now ? Muted : White;
             dc.DrawRoundedRectangle(fill, null, new Rect(x, y, width, Row - 2), 4, 4);
-            Label(dc, slot.Show?.Title ?? "No programme information", x + 10, y + Row / 2 - 1,
-                width - 20, 14, colour, lines: 2);
+            bool recording = width > 24 && Scheduled.Contains((channel.Id, slot.Start));
+            if (recording) dc.DrawEllipse(Brushes.IndianRed, null, new Point(x + 11, y + Row / 2 - 1), 4, 4);
+            double inset = recording ? 22 : 10;
+            Label(dc, slot.Show?.Title ?? "No programme information", x + inset, y + Row / 2 - 1,
+                width - inset - 10, 14, colour, lines: 2);
         }
     }
 
