@@ -40,6 +40,7 @@ class FireTvGuideGridTest {
         Channel(id = "id-$it", sourceId = "test", key = "$it", epg = "epg-$it", name = "Channel $it")
     }
     private val played = mutableListOf<Channel>()
+    private val toggled = mutableListOf<Channel>()
     private val library = mutableStateOf(LibraryState())
     private val tvSession = FireTvGuideSession()
     private val preview = mutableStateOf(false)
@@ -71,7 +72,7 @@ class FireTvGuideGridTest {
                         val filters = update(current.filters)
                         library.value = if (deferFilter) current.copy(filters = filters)
                             else current.copy(filters = filters, displayedGuideFilters = filters.copy(limit = 0))
-                    }, { channel, _ -> played.add(channel) }, {}, { at ->
+                    }, { channel, _ -> played.add(channel) }, { toggled.add(it) }, { at ->
                         val state = library.value
                         library.value = state.copy(guideStart = at, guideJump = state.guideJump + 1, guideAnchor = guideAnchor(at))
                     }, more, viewportTime = {},
@@ -90,6 +91,52 @@ class FireTvGuideGridTest {
         view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_UP, downTime, 10))
     }
 
+    private fun hold(key: Int, repeats: Int = 1) = compose.runOnIdle {
+        val view = compose.activity.window.decorView
+        val down = SystemClock.uptimeMillis()
+        val elapsed = ViewConfiguration.getLongPressTimeout() + 10L
+        view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, down))
+        repeat(repeats) { index ->
+            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, down, elapsed + 160L * index, index + 1))
+        }
+        view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_UP, down, elapsed + 160L * repeats))
+    }
+
+    @Test fun aBlankChannelFillsTheViewportAndMissingListingsStartWhereTheLastTitleEnds() {
+        showGuide()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        val left = compose.onNodeWithText("Early Channel 1").fetchSemanticsNode().boundsInRoot
+        val last = compose.onNodeWithText("Later Channel 1").fetchSemanticsNode().boundsInRoot
+        val blanks = compose.onAllNodesWithText("No programme information").fetchSemanticsNodes().map { it.boundsInRoot }
+        assertTrue(blanks.any { it.top == last.top && it.left in last.right..last.right + 3f && it.width > 50f })
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        val blank = compose.onNode(hasText("No programme information") and isFocused()).fetchSemanticsNode().boundsInRoot
+        assertEquals(left.left, blank.left, 1f)
+        assertTrue(blank.width > (last.right - left.left) + 50f)
+    }
+
+    @Test fun scrollingMovesThroughIntermediateFramesAndRetargetsWithoutWaitingForThePreviousRow() {
+        showGuide()
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        fun top() = compose.onNodeWithContentDescription("Channel 3").fetchSemanticsNode().boundsInRoot.top
+        val startY = top()
+        compose.mainClock.autoAdvance = false
+        try {
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            compose.mainClock.advanceTimeBy(32)
+            val movingY = top()
+            assertTrue("Expected a partial row, got $startY to $movingY", movingY < startY && movingY > startY - 39f)
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            compose.mainClock.advanceTimeBy(32)
+            assertTrue(top() < movingY)
+            compose.mainClock.advanceTimeBy(300)
+            assertEquals(startY - 78f, top(), 1f)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithContentDescription("Channel 5").assertIsFocused().assertIsDisplayed()
+    }
+
     @Test fun verticalMovesKeepTheTimeSlotAcrossLongShowsMissingListingsAndOffscreenRows() {
         showGuide()
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -98,9 +145,7 @@ class FireTvGuideGridTest {
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithText("Feature film").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithText("No programme information").assertIsFocused()
-        press(KeyEvent.KEYCODE_DPAD_LEFT)
-        compose.onNodeWithText("No programme information").assertIsFocused()
+        compose.onNode(hasText("No programme information") and isFocused()).assertIsDisplayed()
         for (row in 4..8) {
             press(KeyEvent.KEYCODE_DPAD_DOWN)
             compose.onNodeWithText("Later Channel $row").assertIsFocused().assertIsDisplayed()
@@ -114,7 +159,7 @@ class FireTvGuideGridTest {
         assertTrue(played.isEmpty())
     }
 
-    @Test fun onlyAHeldLeftReturnsFromTheTimelineToItsChannel() {
+    @Test fun leftAtTheStartOfTheAvailableScheduleStopsAndHoldingFromThePastWalksBackThroughShows() {
         showGuide()
         for (row in 2..6) {
             press(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -126,17 +171,30 @@ class FireTvGuideGridTest {
         compose.onNodeWithText("Early Channel 6").assertIsFocused()
         repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
         compose.onNodeWithText("Evening Channel 6").assertIsFocused()
-        compose.runOnIdle {
-            val view = compose.activity.window.decorView
-            val downTime = SystemClock.uptimeMillis()
-            val duration = ViewConfiguration.getLongPressTimeout().toLong() + 100
-            view.dispatchKeyEvent(dpadEvent(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.ACTION_DOWN, downTime))
-            view.dispatchKeyEvent(dpadEvent(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.ACTION_UP, downTime, duration))
-        }
-        compose.onNodeWithContentDescription("Channel 6").assertIsFocused()
+        hold(KeyEvent.KEYCODE_DPAD_LEFT, repeats = 2)
+        compose.onNodeWithText("Early Channel 6").assertIsFocused().assertIsDisplayed()
         press(KeyEvent.KEYCODE_DPAD_UP)
-        compose.onNodeWithContentDescription("Channel 5").assertIsFocused()
+        compose.onNodeWithText("Early Channel 5").assertIsFocused().assertIsDisplayed()
         assertTrue(played.isEmpty())
+    }
+
+    @Test fun verticalMovementNeverPansToTheBeginningOfANearlyFinishedLongProgramme() {
+        showGuide(anchor = start - 18 * 3_600_000L)
+        compose.runOnIdle {
+            val film = Programme("test", "epg-2", "Film ending soon", start - 3_600_000, start + 4 * 60_000)
+            library.value = library.value.copy(programmes = library.value.programmes + ("test:epg-2" to listOf(film)))
+        }
+        fun horizontalPosition() = compose.onNodeWithContentDescription("Guide timeline")
+            .fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].value()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("Early Channel 1").assertIsFocused()
+        val original = horizontalPosition()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("Film ending soon").assertIsFocused().assertIsDisplayed()
+        assertEquals(original, horizontalPosition(), 1f)
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithText("Early Channel 1").assertIsFocused()
+        assertEquals(original, horizontalPosition(), 1f)
     }
 
     @Test fun horizontalMovesScrollTheSelectedProgrammeIntoViewAndStayOnItsChannel() {
@@ -233,7 +291,7 @@ class FireTvGuideGridTest {
         compose.onNodeWithText("Feature film").assertIsFocused()
         assertEquals(1, moreRequests)
         compose.runOnIdle { library.value = library.value.copy(items = channels) }
-        compose.onNodeWithText("No programme information").assertIsFocused().assertIsDisplayed()
+        compose.onNode(hasText("No programme information") and isFocused()).assertIsDisplayed()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithText("Later Channel 4").assertIsFocused().assertIsDisplayed()
         assertTrue(played.isEmpty())
@@ -243,7 +301,7 @@ class FireTvGuideGridTest {
         showGuide()
         repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
         repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
-        compose.onNodeWithText("No programme information").assertIsFocused()
+        compose.onNode(hasText("No programme information") and isFocused()).assertIsDisplayed()
         val first = Programme("test", "epg-3", "Early bulletin", start, start + 30 * 60_000L)
         val next = Programme("test", "epg-3", "Late bulletin", first.end, start + 60 * 60_000L)
         fun refresh(first: Programme, next: Programme) = compose.runOnIdle {
@@ -353,7 +411,7 @@ class FireTvGuideGridTest {
         assertTrue(played.isEmpty())
     }
 
-    @Test fun earlyLeftRepeatIsStillAShortPressAndHeldLeftThenRightRestoresTheOriginalShow() {
+    @Test fun bothAnEarlyRepeatAndARemoteWithoutRepeatEventsGoBackExactlyOneShowInThePast() {
         showGuide()
         repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
         compose.runOnIdle {
@@ -373,7 +431,7 @@ class FireTvGuideGridTest {
             view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, time))
             view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_UP, time, ViewConfiguration.getLongPressTimeout() + 60L))
         }
-        compose.onNodeWithContentDescription("Channel 1").assertIsFocused()
+        compose.onNodeWithText("Early Channel 1").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithText("Later Channel 1").assertIsFocused()
     }
@@ -388,7 +446,7 @@ class FireTvGuideGridTest {
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         assertEquals(2, requests)
         compose.runOnIdle { library.value = library.value.copy(items = channels, guideEnd = true) }
-        compose.onNodeWithText("No programme information").assertIsFocused()
+        compose.onNode(hasText("No programme information") and isFocused()).assertIsDisplayed()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithText("Later Channel 4").assertIsFocused()
     }
@@ -419,6 +477,18 @@ class FireTvGuideGridTest {
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         assertTrue(fullScreenRestored)
         assertTrue(played.isEmpty())
+    }
+
+    @Test fun holdingSelectOnAShowOrChannelTogglesTheSameFavouriteExactlyOnceWithoutTuning() {
+        showGuide()
+        hold(KeyEvent.KEYCODE_DPAD_CENTER, repeats = 3)
+        assertEquals(listOf(channels.first()), toggled)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("Early Channel 1").assertIsFocused()
+        hold(KeyEvent.KEYCODE_DPAD_CENTER, repeats = 3)
+        compose.onNodeWithText("Early Channel 1").assertIsFocused()
+        assertEquals(listOf(channels.first(), channels.first()), toggled)
+        assertTrue(played.isEmpty() && !fullScreenRestored)
     }
 
     @Test fun menuOpensGroupsAndRightReturnsToTheSameProgrammeWithoutTuning() {
@@ -466,7 +536,7 @@ class FireTvGuideGridTest {
         compose.runOnIdle {
             library.value = library.value.copy(guideAnchor = guideAnchor(now), guideStart = now,
                 guideJump = 1, programmes = mapOf("test:${selected.epg}" to listOf(past, onAir, future)))
-            tvSession.focusChannel(selected.id, now)
+            tvSession.focusNow(selected.id)
         }
         fun assertLive() {
             compose.onNodeWithText("Live now").assertIsFocused().assertIsDisplayed()
@@ -483,8 +553,16 @@ class FireTvGuideGridTest {
         press(KeyEvent.KEYCODE_BACK)
         assertLive()
         press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription(selected.name).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertLive()
+        hold(KeyEvent.KEYCODE_DPAD_LEFT)
         compose.onNodeWithText("Earlier show").assertIsFocused().assertIsDisplayed()
         press(KeyEvent.KEYCODE_BACK)
+        assertLive()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription(selected.name).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         assertLive()
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
@@ -511,38 +589,53 @@ class FireTvGuideGridTest {
         assertTrue(played.isEmpty())
     }
 
-    @Test fun heldLeftFromTheFutureFirstReturnsToLiveThenToTheChannel() {
+    @Test fun heldLeftStepsThroughFutureShowsAndRequiresANewHoldToPassNow() {
         showGuide()
         val clock = System.currentTimeMillis()
         val hour = 3_600_000L
         val row = channels[5]
+        val oldest = Programme("test", row.epg, "Morning", clock - 3 * hour, clock - 2 * hour)
         val earlier = Programme("test", row.epg, "Earlier", clock - 2 * hour, clock - hour)
         val live = Programme("test", row.epg, "Current show", clock - hour, clock + hour)
+        val next = Programme("test", row.epg, "Next", clock + hour, clock + 2 * hour)
+        val afternoon = Programme("test", row.epg, "Afternoon", clock + 2 * hour, clock + 3 * hour)
         val later = Programme("test", row.epg, "Evening news", clock + 7 * hour, clock + 8 * hour)
         compose.runOnIdle {
             library.value = library.value.copy(guideAnchor = guideAnchor(clock), guideStart = clock, guideJump = 1,
-                programmes = mapOf("test:${row.epg}" to listOf(earlier, live, later)))
+                programmes = mapOf("test:${row.epg}" to listOf(oldest, earlier, live, next, afternoon, later)))
             tvSession.focusChannel(row.id, later.start)
         }
-        fun holdLeft() = compose.runOnIdle {
-            val view = compose.activity.window.decorView
-            val key = KeyEvent.KEYCODE_DPAD_LEFT
-            val t = SystemClock.uptimeMillis()
-            val elapsed = ViewConfiguration.getLongPressTimeout() + 10L
-            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, t))
-            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, t, elapsed, 1))
-            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_DOWN, t, elapsed + 300, 2))
-            view.dispatchKeyEvent(dpadEvent(key, KeyEvent.ACTION_UP, t, elapsed + 500))
-        }
         compose.onNodeWithText("Evening news").assertIsFocused().assertIsDisplayed()
-        holdLeft()
+        hold(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithText("Afternoon").assertIsFocused().assertIsDisplayed()
+        hold(KeyEvent.KEYCODE_DPAD_LEFT, repeats = 5)
         compose.onNodeWithText("Current show").assertIsFocused().assertIsDisplayed()
-        holdLeft()
-        compose.onNodeWithContentDescription(row.name).assertIsFocused()
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertTrue(tvSession.atNow(System.currentTimeMillis()))
+        hold(KeyEvent.KEYCODE_DPAD_LEFT)
         compose.onNodeWithText("Earlier").assertIsFocused()
-        holdLeft()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithText("Morning").assertIsFocused().assertIsDisplayed()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithText("Current show").assertIsFocused().assertIsDisplayed()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription(row.name).assertIsFocused()
+        assertTrue(played.isEmpty())
+    }
+
+    @Test fun missingListingsNeverLetAHeldLeftSkipPastNow() {
+        showGuide()
+        val clock = System.currentTimeMillis()
+        val row = channels[2]
+        compose.runOnIdle {
+            library.value = library.value.copy(guideAnchor = guideAnchor(clock), guideStart = clock, guideJump = 1,
+                programmes = emptyMap())
+            tvSession.focusChannel(row.id, clock + 3_600_000L)
+        }
+        compose.onNode(hasText("No programme information") and isFocused()).assertIsDisplayed()
+        hold(KeyEvent.KEYCODE_DPAD_LEFT, repeats = 6)
+        compose.onNode(hasText("No programme information") and isFocused()).assertIsDisplayed()
+        assertTrue(requireNotNull(tvSession.timeline) in clock..System.currentTimeMillis())
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
         compose.onNodeWithContentDescription(row.name).assertIsFocused()
         assertTrue(played.isEmpty())
     }
@@ -693,13 +786,18 @@ class FireTvGuideGridTest {
         compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
         press(KeyEvent.KEYCODE_MENU)
         compose.onNodeWithText(names[117]).assertIsDisplayed()
+        fun moveFrom(label: String, key: Key) = compose.onNodeWithText(label).assertIsFocused().performKeyInput { pressKey(key) }
         compose.onNodeWithText("Search groups").assertIsFocused().assert(hasSetTextAction().not())
-        compose.onNodeWithText("Select multiple").performSemanticsAction(SemanticsActions.RequestFocus)
-            .performKeyInput { pressKey(Key.DirectionCenter) }
-        fun pick(label: String) = compose.onNodeWithText(label).performSemanticsAction(SemanticsActions.RequestFocus)
-            .performKeyInput { pressKey(Key.DirectionCenter) }
-        pick(names[117])
-        pick(names[0])
+        moveFrom("Search groups", Key.DirectionDown)
+        moveFrom("Select multiple", Key.DirectionDown)
+        moveFrom("All groups", Key.DirectionUp)
+        moveFrom("Select multiple", Key.DirectionUp)
+        moveFrom("Search groups", Key.DirectionDown)
+        moveFrom("Select multiple", Key.DirectionCenter)
+        moveFrom("Selected (0)", Key.DirectionDown)
+        moveFrom(names[117], Key.DirectionCenter)
+        moveFrom(names[117], Key.DirectionRight)
+        moveFrom(names[0], Key.DirectionCenter)
         compose.onNodeWithText(names[0]).assertIsFocused().performKeyInput { pressKey(Key.Menu) }
         compose.onNodeWithText("Select multiple").assertDoesNotExist()
         compose.onNodeWithContentDescription("Channel 1").assertIsFocused()

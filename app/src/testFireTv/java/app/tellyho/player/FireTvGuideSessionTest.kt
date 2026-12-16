@@ -5,6 +5,7 @@ import android.view.KeyEvent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -75,7 +76,7 @@ class FireTvGuideSessionTest {
         }
     }
 
-    @Test fun selectCommitsOnlyTheFinalGroupAndRightAfterReopeningStartsOnItsFirstChannel() {
+    @Test fun selectBrowsesChannelsBesideGroupsAndRightFromTheDrawerEntersTheFirstChannel() {
         compose.runOnIdle { seedGuide(compose.activity) }
         compose.waitUntil(10000) { library.state.value.items.size == 8 }
         compose.onNodeWithContentDescription("Channel 5 FHD").performSemanticsAction(SemanticsActions.RequestFocus)
@@ -85,8 +86,9 @@ class FireTvGuideSessionTest {
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.waitUntil(10000) { library.state.value.items.size == 2 }
-        compose.onNodeWithContentDescription("Channel groups").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Channel 7 FHD").assertIsFocused()
+        val groups = compose.onNodeWithContentDescription("Channel groups")
+        groups.assertIsDisplayed().assert(hasStateDescription("Sports"))
+        compose.onNodeWithContentDescription("Channel 7 FHD").assertIsDisplayed().assertIsFocused()
         compose.mainClock.advanceTimeBy(400)
         compose.runOnIdle {
             assertEquals(listOf("channel-7", "channel-8"), library.state.value.items.map { it.id })
@@ -95,8 +97,21 @@ class FireTvGuideSessionTest {
         }
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithContentDescription("Channel 8 FHD").assertIsFocused()
+        groups.assertIsDisplayed()
         press(KeyEvent.KEYCODE_DPAD_LEFT)
-        compose.onNodeWithContentDescription("Channel groups").assertIsFocused().assert(hasStateDescription("Sports"))
+        groups.assertIsFocused().assert(hasStateDescription("Sports"))
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithContentDescription("Channel 7 FHD").assertIsFocused()
+        press(KeyEvent.KEYCODE_BACK)
+        groups.assertIsFocused().assert(hasStateDescription("Sports"))
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithContentDescription("Channel 8 FHD").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        groups.assertDoesNotExist()
+        compose.onNodeWithText("Programme 8").assertIsFocused()
+        press(KeyEvent.KEYCODE_BACK)
+        groups.assertIsFocused().assert(hasStateDescription("Sports"))
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithContentDescription("Channel 7 FHD").assertIsFocused()
         compose.runOnIdle { assertNull(compose.activity.playback.state.value.playing) }
@@ -132,6 +147,44 @@ class FireTvGuideSessionTest {
         assertTrue(library.guideDefaults().selectedGroups.isEmpty())
         assertTrue(library.state.value.favourites.isEmpty())
         compose.onNodeWithContentDescription("Channel 8 FHD").assertIsFocused()
+    }
+
+    @Test fun firstGuideOpensSynchronouslyWithThePlayingFavouriteAndItsProgramme() {
+        compose.runOnIdle {
+            val channels = seedGuide(compose.activity)
+            library.repository.store.toggleFavourite(channels[4])
+            library.repository.store.toggleFavourite(channels[1])
+            library.navigate(Section.Home)
+        }
+        compose.waitUntil(10000) { !library.state.value.loading && library.state.value.favourites.size == 2 }
+        compose.runOnIdle {
+            runBlocking { library.warmTvGuide(Filters(), "channel-2") }
+            assertEquals(Section.Home, library.state.value.section)
+            library.openTvGuide(Filters(), 1, "channel-2")
+            val firstFrame = library.state.value
+            assertFalse(firstFrame.loading)
+            assertTrue(firstFrame.guideEnd)
+            assertEquals(listOf("channel-5", "channel-2"), firstFrame.items.map { it.id })
+            assertEquals("Programme 2", firstFrame.guideListings(firstFrame.items.last()).single().title)
+        }
+        compose.waitUntil(10000) { library.state.value.categories.contains("Sports") }
+    }
+
+    @Test fun aPlaylistChangeInvalidatesThePreloadedGuideBeforeItCanAppear() {
+        compose.runOnIdle {
+            seedGuide(compose.activity)
+            library.navigate(Section.Home)
+        }
+        compose.waitUntil(10000) { !library.state.value.loading }
+        compose.runOnIdle {
+            val filters = Filters(favourites = false)
+            runBlocking { library.warmTvGuide(filters, "channel-1") }
+            library.repository.store.writableDatabase.execSQL("UPDATE items SET name='Renamed' WHERE id='channel-1'")
+            library.repository.changed()
+            library.openTvGuide(filters, 0, "channel-1")
+            assertTrue(library.state.value.items.isEmpty())
+        }
+        compose.waitUntil(10000) { library.state.value.items.firstOrNull()?.name == "Renamed" }
     }
 
     @Test fun minuteTickKeepsChannelObjectsWhileRefreshingTheVisibleListings() {

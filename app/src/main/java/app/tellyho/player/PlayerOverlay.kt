@@ -102,7 +102,9 @@ import kotlinx.coroutines.delay
 @Composable internal fun PlayerOverlay(playback: Playback, state: PlaybackState, modifier: Modifier, recentChannels: List<Channel> = emptyList(),
                               recentProgrammes: Map<String, List<Programme>> = emptyMap(),
                               remote: FireTvPlayerData = FireTvPlayerData(), openGuide: () -> Unit) {
-    var controls by remember { mutableStateOf(!BuildConfig.IS_FIRE_TV || !state.fullscreen || state.guide) }
+    val remoteVideo = BuildConfig.IS_FIRE_TV && state.fullscreen && !state.guide
+    // Drop open controls in the same frame as the switch to the guide preview.
+    var controls by remember(remoteVideo) { mutableStateOf(!BuildConfig.IS_FIRE_TV) }
     var guideOnNextTap by remember { mutableStateOf(false) }
     var trackType by remember { mutableIntStateOf(0) }
     var chooseVersion by remember(state.playing?.item?.id, state.error) { mutableStateOf(false) }
@@ -120,7 +122,6 @@ import kotlinx.coroutines.delay
             playback.checkSlowChannel(playing.item.id)
         }
     }
-    val remoteVideo = BuildConfig.IS_FIRE_TV && state.fullscreen && !state.guide
     val liveVideo = remoteVideo && playing.item.type == "live" && playing.programme == null && playing.offlineId == null
     val playerRemote = remember(liveVideo, playing.item.id) { FireTvPlayerRemote(playing.item.id) }
     val anchors = remember { mutableMapOf<String, String>() }
@@ -180,7 +181,7 @@ import kotlinx.coroutines.delay
             guideOnNextTap = false
         }
     }
-    LaunchedEffect(playing.item.id, playing.programme?.start, state.error, remoteVideo) { controls = !remoteVideo || state.error.isNotBlank(); guideOnNextTap = false }
+    LaunchedEffect(playing.item.id, playing.programme?.start, state.error, remoteVideo) { controls = !BuildConfig.IS_FIRE_TV; guideOnNextTap = false }
     LaunchedEffect(remoteVideo, playing.item.id, playing.programme?.start, state.error, panelOpen, recentOpen) {
         if (remoteVideo && !panelOpen && !recentOpen) {
             if (state.error.isBlank()) videoFocus.requestFocus() else transportFocus.requestFocus()
@@ -304,7 +305,8 @@ import kotlinx.coroutines.delay
             if (playback.beginDoubleSpeed()) { controls = false; haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
         }, release = playback::endDoubleSpeed)) {
         if (!remoteVideo && !controls && state.fullscreen && !state.guide && playing.item.type == "live") SmallIcon(Icons.Outlined.Tune, "Show playback controls", modifier = Modifier.align(Alignment.BottomEnd), tint = Color.White.copy(alpha = .6f)) { controls = true; guideOnNextTap = true }
-        if (!panelOpen && !recentOpen && (controls || state.error.isNotBlank())) {
+        val showControls = controls && (!BuildConfig.IS_FIRE_TV || remoteVideo)
+        if (!panelOpen && !recentOpen && (showControls || state.error.isNotBlank())) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .35f)))
             if (!state.guide) Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -347,7 +349,7 @@ import kotlinx.coroutines.delay
             }
         }
         if (!panelOpen && !recentOpen && state.buffering && state.error.isBlank()) {
-            LoadingNotice(playing, state.loadingStage ?: LoadingStage.Buffering, controls, state.guide,
+            LoadingNotice(playing, state.loadingStage ?: LoadingStage.Buffering, showControls, state.guide,
                 if (stalled) ({ chooseVersion = true }) else null) { showSlowDetails = true }
         }
         if (state.holdingDoubleSpeed) Text("2× speed", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium,

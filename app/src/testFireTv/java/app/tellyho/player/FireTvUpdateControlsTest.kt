@@ -68,6 +68,28 @@ class FireTvUpdateControlsTest {
         compose.onNodeWithText("Version 1.9.2 is ready to install.").assertIsDisplayed()
     }
 
+    @Test fun automaticChecksWaitForStartupAndAManualCheckDuringThatTimeIsImmediate() = runBlocking {
+        var clock = 1_750_000_000_000L
+        val checks = mutableListOf<Boolean>()
+        fun controller() = AppUpdates(preferences, { null }, { manual -> checks.add(manual); null },
+            now = { clock }, startupDelayMillis = 20_000L)
+
+        val automatic = controller()
+        clock += 19_999L
+        automatic.check(manual = false)
+        assertTrue(checks.isEmpty())
+        assertEquals(1L, automatic.timeUntilCheck())
+        clock++
+        automatic.check(manual = false)
+        assertEquals(listOf(false), checks)
+        clock += 24 * 3_600_000L
+        val restarted = controller()
+        restarted.check(manual = true)
+        clock += 20_000L
+        restarted.check(manual = false)
+        assertEquals(listOf(false, true), checks)
+    }
+
     @Test fun failuresRetryLaterAndKeepTheVerifiedUpdateWhileManualChecksBypassTheWait() = runBlocking {
         var clock = 1_750_000_000_000L
         var online = true
@@ -112,9 +134,36 @@ class FireTvUpdateControlsTest {
     @Test fun noNewerVersionExplainsWhichReleaseChannelsWereChecked() = runBlocking {
         val updates = AppUpdates(preferences, { null }, { null })
         updates.check(manual = false)
-        assertEquals(if (fireTvPreview) "No newer stable release found." else "You're up to date.", updates.message)
+        assertEquals("No newer stable Fire TV release found.", updates.message)
         updates.check(manual = true)
-        assertEquals(if (fireTvPreview) "No newer Fire TV preview or stable release found." else "You're up to date.", updates.message)
+        assertEquals(if (fireTvPreview) "No newer Fire TV preview or stable release found."
+            else "No newer stable Fire TV release found.", updates.message)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun theDailyCheckCanRunDuringPlaybackWithoutShowingThePromptUntilSafe() {
+        var safe by mutableStateOf(false)
+        val checks = mutableListOf<Boolean>()
+        val updates = AppUpdates(preferences, { null }, { manual -> checks.add(manual); release })
+        compose.setContent {
+            TellyHoTheme {
+                AppUpdateHost(updates, canCheck = true, canPrompt = safe) {
+                    fail("Update should require confirmation")
+                    InstallUpdateResult.InstallerOpened
+                }
+            }
+        }
+        compose.runOnIdle {
+            assertEquals(listOf(false), checks)
+            assertEquals(release, updates.available)
+        }
+        compose.onNodeWithText("Telly Ho! update").assertDoesNotExist()
+        compose.runOnIdle { safe = true }
+        compose.onNodeWithText("Later").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        compose.runOnIdle { safe = false }
+        compose.runOnIdle { safe = true }
+        compose.onNodeWithText("Telly Ho! update").assertDoesNotExist()
+        assertEquals(listOf(false), checks)
     }
 
     @Test fun anUpdateReplacedAfterThePromptRequiresANewInstallChoice() = runBlocking {

@@ -27,6 +27,8 @@ private const val GuideHour = 3_600_000L
 fun guideAnchor(time: Long): Long = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault()).toLocalDate().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() - (if (BuildConfig.IS_FIRE_TV) 12 else 24) * GuideHour
 private val Channel.scheduleKey: String get() = "$sourceId:$epg"
 private data class GuideViewport(val channels: Map<String, Channel>, val start: Long, val end: Long)
+private data class TvGuideSeed(val filters: Filters, val channelId: String, val hour: Long, val revision: Long,
+                               val items: List<Channel>, val programmes: Map<String, List<Programme>>)
 data class GuideBuffer(val start: Long = 0, val end: Long = 0, val rows: Map<String, List<Programme>> = emptyMap())
 
 // Retain a short trail for a direction reversal without collecting the provider's entire EPG.
@@ -94,6 +96,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val guideDepths = linkedMapOf<Filters, Int>()
     private var pendingGuideChannel: String? = null
     private var guideRevision = -1L
+    private var tvGuideSeed: TvGuideSeed? = null
     private var guidePrefetchJob: Job? = null
     private var latestViewport: GuideViewport? = null
     private val changedSchedules = mutableSetOf<String>()
@@ -402,6 +405,25 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun openGuide() {
         openGuideAt(System.currentTimeMillis() / 3_600_000 * 3_600_000, guideDefaults())
     }
+    internal suspend fun warmTvGuide(filters: Filters, channelId: String) {
+        if (!BuildConfig.IS_FIRE_TV || state.value.section == Section.Guide) return
+        val revision = repository.changes.value
+        val hour = System.currentTimeMillis() / GuideHour * GuideHour
+        val page = filters.copy(limit = 120)
+        val seed = try {
+            withContext(Dispatchers.IO) {
+                // Read one local page only. A deep jump still follows the normal paged guide path.
+                val store = repository.store
+                val rows = store.tvGuideRows(page, store.favourites())
+                val index = rows.indexOfFirst { it.id == channelId }
+                if (index < 0) return@withContext null
+                TvGuideSeed(page, channelId, hour, revision, rows, readGuideWindow(rows.neighbours(index, 32), hour))
+            }
+        } catch (_: SQLiteException) {
+            null
+        }
+        if (state.value.section != Section.Guide && revision == repository.changes.value) tvGuideSeed = seed
+    }
     internal fun openTvGuide(filters: Filters, channelIndex: Int, channelId: String? = null) {
         val current = state.value
         val limit = ((channelIndex.coerceIn(0, FireTvChannelLimit) / 120 + 1) * 120).coerceAtMost(FireTvChannelLimit)
@@ -430,8 +452,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             enter(Section.Guide, filters)
         }
         pendingGuideChannel = channelId
-        mutableState.update { it.copy(section = Section.Guide, filters = restoreDepth(filters), programmeSearch = false, detail = null,
-            guideStart = chosen, guideAnchor = guideAnchor(chosen), guideJump = it.guideJump + 1) }
+        val page = restoreDepth(filters)
+        val seed = tvGuideSeed?.takeIf {
+            it.channelId == channelId && it.filters == page && it.hour == chosen && it.revision == repository.changes.value
+        }
+        tvGuideSeed = null
+        mutableState.update {
+            val guide = it.copy(section = Section.Guide, filters = page, programmeSearch = false, detail = null,
+                guideStart = chosen, guideAnchor = guideAnchor(chosen), guideJump = it.guideJump + 1)
+            if (seed == null) guide else guide.copy(items = seed.items, programmes = seed.programmes, loading = false,
+                displayedGuideFilters = page.copy(limit = 0), guideEnd = seed.items.size < page.limit)
+        }
         reload()
     }
     fun clearMessage() { mutableState.update { it.copy(message = "") } }
@@ -717,7 +748,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         try {
             val channel = withContext(Dispatchers.IO) {
                 val reminder = repository.store.reminder(id)?.takeIf { !it.dismissed && it.end > System.currentTimeMillis() }
-                reminder?.let { repository.store.reminderChannel(it) }?.also { reminders.dismiss(id) }
+                val target = reminder?.let { repository.store.reminderChannel(it) }
+                if (target != null) reminders.dismiss(id)
+                else if (BuildConfig.IS_FIRE_TV && reminder != null) reminders.shown(id)
+                target
             }
             if (channel != null) play(channel) else message("This programme has ended or its channel is unavailable. Try refreshing the provider.")
         } catch (cancelled: kotlinx.coroutines.CancellationException) {

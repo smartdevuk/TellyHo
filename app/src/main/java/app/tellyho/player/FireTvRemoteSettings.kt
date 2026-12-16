@@ -191,7 +191,7 @@ internal data class FireTvRemoteSettings(
 
         HorizontalDivider(color = Line, modifier = Modifier.padding(vertical = 5.dp))
         Text("TV guide", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-        Text("Back returns to now, then opens groups, then the main menu. Hold Back for full screen. Menu opens the Quick menu. Hold Left on a future show to return to now. Hold Left again to reach channel names, then hold Select to toggle a favourite. In groups, hold Select to pin. Rewind and Fast Forward move a page.",
+        Text("Back returns to now, then opens groups, then the main menu. Hold Back for full screen. From now, press Left for channels or hold Left for past shows. From the future, hold Left to scroll to now. Hold Select on a show or channel to toggle a favourite. In groups, Select shows channels and Right enters the guide. Hold Select to pin a group.",
             fontSize = 12.sp, lineHeight = 17.sp, color = Muted)
     }
 

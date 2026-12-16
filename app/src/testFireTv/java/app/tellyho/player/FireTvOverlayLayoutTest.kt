@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
@@ -12,6 +13,7 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.ContentScale
@@ -72,6 +74,42 @@ class FireTvOverlayLayoutTest {
         val node = assertIsDisplayed().fetchSemanticsNode()
         assertEquals(node.size.height.toFloat(), node.boundsInRoot.height, 1f)
         assertEquals(node.size.width.toFloat(), node.boundsInRoot.width, 1f)
+    }
+
+    @Test @Config(application = TellyHoApplication::class)
+    fun movingFromOpenControlsToEitherGuideKeepsTheVideoClearAndErrorsVisible() {
+        val playback = Playback(compose.activity, (compose.activity.application as TellyHoApplication).repository)
+        val remote = FireTvPlayerData(preferences = FireTvRemoteSettings(preset = FireTvPreset.Classic))
+        var state by mutableStateOf(PlaybackState(playing = Playing(channels.first(), null),
+            fullscreen = true, playWhenReady = true, isPlaying = true))
+        try {
+            show {
+                PlayerOverlay(playback, state, Modifier.fillMaxSize().background(Color.White), remote = remote) {}
+            }
+            compose.onNodeWithContentDescription("Video player").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+            compose.onNodeWithContentDescription("Pause").assertIsDisplayed()
+            fun assertClearPreview() {
+                compose.onNodeWithContentDescription("Pause").assertDoesNotExist()
+                compose.onNodeWithContentDescription("Back to fullscreen video").assertDoesNotExist()
+                compose.onNodeWithContentDescription("Enter fullscreen").assertDoesNotExist()
+                compose.runOnIdle {
+                    val view = compose.activity.window.decorView
+                    val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                    view.draw(Canvas(bitmap))
+                    val pixel = bitmap.getPixel(view.width / 2, view.height / 2)
+                    bitmap.recycle()
+                    assertEquals(android.graphics.Color.WHITE, pixel)
+                }
+            }
+            compose.runOnIdle { state = state.copy(guide = true) }
+            assertClearPreview()
+            compose.runOnIdle { state = state.copy(guide = false, fullscreen = false, playing = Playing(channels[1], null)) }
+            assertClearPreview()
+            compose.runOnIdle { state = state.copy(error = "Couldn’t play", isPlaying = false) }
+            compose.onNodeWithText("Retry").assertIsDisplayed()
+        } finally {
+            compose.runOnIdle { playback.release() }
+        }
     }
 
     @Test fun recentCardsScrollFullyIntoViewAndKeepTheirPositionDuringAHistoryRefresh() {

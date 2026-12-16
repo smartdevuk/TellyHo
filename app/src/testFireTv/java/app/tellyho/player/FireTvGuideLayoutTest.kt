@@ -117,7 +117,7 @@ class FireTvGuideLayoutTest {
         capture("tools")
         press(KeyEvent.KEYCODE_MENU)
         compose.runOnIdle { preview.value = true }
-        compose.onNodeWithText("Hold ←  Channels").assertIsDisplayed()
+        compose.onNodeWithText("← Channels  ·  Hold for past").assertIsDisplayed()
         compose.onNodeWithText("Quick menu").assertIsDisplayed()
         val eighth = compose.onNodeWithContentDescription(channels[7].name).assertIsDisplayed().fetchSemanticsNode()
         assertEquals(eighth.size.height.toFloat(), eighth.boundsInRoot.height, 1f)

@@ -71,13 +71,16 @@ class FireTvStartTest {
         // give the test context and the AndroidViewModel different application instances.
         val repository = activity.library.repository
         val store = repository.store
-        val channel = Channel(id = "channel-6", sourceId = "fixture", key = "6", name = "Test station")
+        val channel = Channel(id = "channel-6", sourceId = "fixture", key = "6", name = "Test station", epg = "station")
         try {
             controller.use {
                 store.writableDatabase.execSQL("INSERT INTO sources(id,name,type,connection,syncedAt) VALUES('fixture','Local test','xtream','test',?)",
                     arrayOf(System.currentTimeMillis()))
                 store.stage(listOf(channel))
                 store.commitCatalogue("fixture")
+                val now = System.currentTimeMillis()
+                store.stageGuide(listOf(Programme("fixture", channel.epg, "Current programme", now - 600_000, now + 600_000)), "fixture")
+                store.commitGuide("fixture", "fixture", 3)
                 repository.rememberTvChannel(channel.id)
                 assertEquals(channel.id, repository.tvStartupChannel()?.id)
                 repository.changed()
@@ -91,7 +94,7 @@ class FireTvStartTest {
         }
     }
 
-    @Test fun openingTheLauncherRestoresLiveTvAndBackFocusesTheSameChannel() {
+    @Test fun openingTheLauncherRestoresLiveTvAndBackFocusesItsCurrentProgramme() {
         withSavedChannel(Intent.ACTION_MAIN) { activity, channel ->
             val player = activity.playback
             compose.waitUntil(10000) {
@@ -103,7 +106,8 @@ class FireTvStartTest {
             compose.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
             val guideChannel = hasContentDescription(channel.name) and hasClickAction()
             compose.waitUntil(10000) { compose.onAllNodes(guideChannel).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNode(guideChannel).assertIsFocused()
+            compose.onNode(guideChannel).assertIsDisplayed().assertIsNotFocused()
+            compose.onNodeWithText("Current programme").assertIsDisplayed().assertIsFocused()
         }
     }
 

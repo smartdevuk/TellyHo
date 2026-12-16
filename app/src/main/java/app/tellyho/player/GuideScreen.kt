@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -124,6 +125,16 @@ private fun Modifier.visibleClock(scroll: ScrollState, left: Float, nowOffset: F
     } else Box(modifier.horizontalScroll(scroll), content = content)
 }
 
+// Keep the true boundaries so an empty slot stays aligned while the window moves.
+private fun tvListingGaps(programmes: List<Programme>, start: Long, end: Long): List<LongRange> = buildList {
+    var cursor = start
+    for (programme in programmes) {
+        if (programme.start > cursor) add(cursor until programme.start)
+        cursor = maxOf(cursor, programme.end)
+    }
+    if (cursor < end) add(cursor until end)
+}
+
 @Composable private fun TvProgramme(
     label: String, live: Boolean, empty: Boolean, reminder: Boolean, size: GuideSize,
     scroll: ScrollState, left: Float, width: Float, modifier: Modifier, click: () -> Unit, hold: (() -> Unit)?,
@@ -137,7 +148,7 @@ private fun Modifier.visibleClock(scroll: ScrollState, left: Float, nowOffset: F
     val tile = Modifier.offset(x = left.dp).width(width.dp).padding(1.dp).fillMaxHeight().drawBehind {
         drawRoundRect(if (focused) TvFocus else if (live) TvLive else TvTile, cornerRadius = CornerRadius(4.dp.toPx()))
     }.then(modifier).focusProperties { canFocus = true }.onFocusChanged { focused = it.isFocused }
-        .combinedClickable(onClick = click, onLongClick = hold, onLongClickLabel = "Programme options")
+        .combinedClickable(onClick = click, onLongClick = hold, onLongClickLabel = "Toggle favourite")
     val title = Modifier.visibleTitle(scroll, left).padding(horizontal = 7.dp, vertical = 1.dp)
     @Composable fun name(modifier: Modifier) {
         BasicText(label, modifier, style = style, maxLines = if (size == GuideSize.Compact) 1 else 2,
@@ -301,7 +312,12 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
     var menu by remember { mutableStateOf<GuideMenu?>(null) }
     // A retained channel key may jump far down the new list when leaving a collection.
     // Start at the top for explicit filters, but keep position when loading another page.
-    val rows = key(state.displayedGuideFilters) { rememberLazyListState() }
+    val rows = key(state.displayedGuideFilters) {
+        if (session != null) {
+            val cache = remember { LazyLayoutCacheWindow(ahead = 120.dp, behind = 80.dp) }
+            rememberLazyListState(cacheWindow = cache)
+        } else rememberLazyListState()
+    }
     var showFilters by remember { mutableStateOf(true) }
     LaunchedEffect(rows, compact, state.items) {
         showFilters = true
@@ -314,7 +330,10 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
     }
     var programmeMenu by remember { mutableStateOf<Pair<Channel, Programme>?>(null) }
     var emptySlot by remember { mutableStateOf<Channel?>(null) }
-    val groupPanel = session?.groups == true
+    val groupPanel = session?.groups == true && !session.besideGroups
+    LaunchedEffect(session?.besideGroups, state.items.isEmpty(), changingGroup, state.loading) {
+        if (session?.besideGroups == true && state.items.isEmpty() && !changingGroup && !state.loading) session.openGroups()
+    }
     val now by produceState(System.currentTimeMillis()) { while (true) { value = System.currentTimeMillis(); kotlinx.coroutines.delay(15_000) } }
     val searched = state.filters.search.isNotBlank()
     val searchTerm = @Composable { modifier: Modifier ->
@@ -338,9 +357,10 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
     }
     fun choose(channel: Channel, programme: Programme?, timeline: Boolean, held: Boolean) {
         when {
-            !timeline -> if (held) favourite(channel) else watch(channel, null)
+            held -> favourite(channel)
+            !timeline -> watch(channel, null)
             programme == null -> emptySlot = channel
-            held || programme.start > now -> programmeMenu = channel to programme
+            programme.start > now -> programmeMenu = channel to programme
             programme.current(now) -> watch(channel, null)
             Catchup.available(channel, programme, now) -> watch(channel, programme)
             else -> programmeMenu = channel to programme
@@ -366,7 +386,8 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
             val start = anchor + (scroll.value * 60_000.0 / pixelsPerMinute).roundToLong()
             val end = start + (scroll.viewportSize * 60_000.0 / pixelsPerMinute).roundToLong()
             val away = session.browsingAwayFromNow(clock, state) || (scroll.viewportSize > 0 && clock !in start until end)
-            if (!changingGroup && state.items.isNotEmpty() && away) jump(clock)
+            if (session.besideGroups) session.openGroups()
+            else if (!changingGroup && state.items.isNotEmpty() && away) jump(clock)
             else session.openGroups()
         }
     }
@@ -389,7 +410,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                 session.tools = false
             }
             FireTvGuidePanel(state, groupPanel, returnToVideo != null, setupFavourites != null,
-                settings, preferences, filter, close = {
+                settings, preferences, filter, hasProgramme = session.highlighted?.second != null, close = {
                 dismiss()
                 session.focusGrid()
             }, rail = openMainMenu?.let { open -> { dismiss(); session.focusRail(); open() } },
@@ -413,6 +434,9 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                         GuideTool.Date -> menu = GuideMenu.Date
                         GuideTool.Search -> menu = GuideMenu.Search
                         GuideTool.Appearance -> menu = GuideMenu.Appearance
+                        GuideTool.Programme -> session.highlighted?.let { (channel, programme) ->
+                            if (programme != null) programmeMenu = channel to programme
+                        }
                     }
                 })
         }
@@ -451,7 +475,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
             }
         }
         if (session == null && searched) searchTerm(Modifier.fillMaxWidth())
-        if (changingGroup) {
+        if (changingGroup || session != null && state.loading && state.items.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("Opening channels…", color = Muted)
             }
@@ -536,21 +560,9 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     }
                 }
             }
-            fun revealRow(index: Int): Boolean {
-                val layout = rows.layoutInfo
-                val visible = layout.visibleItemsInfo
-                val first = visible.firstOrNull() ?: return false
-                val row = visible.getOrNull(index - first.index)
-                if (row != null && row.offset >= layout.viewportStartOffset && row.offset + row.size <= layout.viewportEndOffset) return true
-                if (index < 0) return false
-                val count = ((layout.viewportEndOffset - layout.viewportStartOffset) / first.size.coerceAtLeast(1)).coerceAtLeast(1)
-                val start = if (index in (first.index + 1)..(visible.last().index + 1))
-                    (index + 1 - count).coerceAtLeast(0) else index
-                // The key handler and pending-focus observer can run before the next layout.
-                if (rows.firstVisibleItemIndex != start || rows.firstVisibleItemScrollOffset != 0) {
-                    rows.requestScrollToItem(start)
-                }
-                return false
+            val motion = remember(rows, rowHeight, density) { FireTvGuideScroll(rows, scope) }
+            if (remote != null) DisposableEffect(motion) {
+                onDispose { motion.stop() }
             }
             LaunchedEffect(remote, rows, state.items, rowHeight, density) {
                 if (remote == null) return@LaunchedEffect
@@ -559,7 +571,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                     val index = remote.rowOf(state.items, channelId)
                     if (index >= 0) {
                         if (rows.layoutInfo.visibleItemsInfo.none { it.key == channelId }) remote.parkFocus()
-                        revealRow(index)
+                        motion.reveal(index)
                     }
                 }
             }
@@ -645,7 +657,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                 val pageSize = ((layout.viewportEndOffset - layout.viewportStartOffset) / (rowHeight.value * density)).toInt().coerceAtLeast(1)
                 remote.key(it, state.items, entryTime(), timelineEnd, !state.guideEnd && state.items.size >= state.filters.limit,
                     pageSize, ::schedule, more, { session?.openGroups() },
-                    { toolbar.requestFocus() }, ::choose, ::revealRow, ::jump)
+                    { toolbar.requestFocus() }, ::choose, motion::reveal, ::jump, timelineStart = anchor)
             }
             val nowOffset = ((now - anchor) / 60_000f * minuteWidth)
             val frame = if (remote == null) Modifier.border(1.dp, Line, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)) else Modifier.background(Background)
@@ -702,6 +714,11 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                         if (requestedSlot != null && retainedSlot != requestedSlot) SideEffect { retainedSlot = requestedSlot }
                         val slot = requestedSlot ?: retainedSlot
                         val slotProgramme = slot?.let { remote?.resolve(programmes, it) }
+                        val gaps = if (remote == null) emptyList() else remember(programmes, anchor, timelineEnd) {
+                            tvListingGaps(programmes, anchor, timelineEnd)
+                        }
+                        val slotGap = if (slotProgramme == null && slot?.time != null)
+                            gaps.firstOrNull { slot.time in it } else null
                         val renderedProgrammes = remember(programmes, renderTicks, anchor) {
                             programmes.filter {
                                 it.end > anchor + renderTicks.first * 1_800_000L && it.start < anchor + (renderTicks.last + 1) * 1_800_000L
@@ -726,7 +743,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                             val visible = minOf(right, windowEnd) - maxOf(left, scroll.value)
                             val minimum = minOf(right - left, (140 * density).roundToInt())
                             val onAir = slotProgramme?.current(now) == true && kotlin.math.abs(at - now) < 60_000
-                            if (slotX !in scroll.value until windowEnd || !onAir && visible < minimum) {
+                            if (slotX !in scroll.value until windowEnd || requestedSlot.revealTitle && !onAir && visible < minimum) {
                                 // Reveal enough of the title even when a long programme peeks in at the edge.
                                 val first = (slotX - scroll.viewportSize + minimum).coerceAtMost(slotX)
                                 val target = if (slotX < scroll.value) maxOf(left, slotX - scroll.viewportSize / 4)
@@ -753,7 +770,7 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                                     Artwork(channel.logo, channel.name, Modifier.size(if (remote != null) 29.dp else if (channelWidth < 70.dp) 42.dp else 34.dp)
                                         .clip(RoundedCornerShape(7.dp)).background(Tile), true, ::channelInitials)
                                     if (channel.catchupDays > 0 && (remote != null || channelWidth < 70.dp)) Icon(Icons.Outlined.History, "Catch-up available", tint = Mint, modifier = Modifier.size(13.dp).align(Alignment.BottomEnd).background(Panel))
-                                    if (channel.favourite) Icon(Icons.Outlined.Favorite, null, tint = Mint, modifier = Modifier.size(12.dp).align(Alignment.TopEnd).background(Panel, RoundedCornerShape(3.dp)))
+                                    if (channel.favourite && (remote == null || !state.filters.favourites)) Icon(Icons.Outlined.Favorite, null, tint = Mint, modifier = Modifier.size(12.dp).align(Alignment.TopEnd).background(Panel, RoundedCornerShape(3.dp)))
                                 }
                                 if (remote != null) {
                                     BasicText(channel.name, Modifier.weight(1f).padding(start = 7.dp),
@@ -771,23 +788,21 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                             }
                             GuideTimeline(scroll, Modifier.weight(1f)) {
                                 Box(Modifier.width(timelineWidth.dp).fillMaxHeight()) {
-                                    @Composable fun programmeCell(programme: Programme?, selected: GuidePosition? = null) {
+                                    @Composable fun programmeCell(programme: Programme?, selected: GuidePosition? = null, gap: LongRange? = null) {
                                         val at = selected?.time ?: anchor
-                                        val from = programme?.start ?: programmes.lastOrNull { it.end <= at }?.end ?: anchor
-                                        val until = programme?.end ?: programmes.firstOrNull { it.start > at }?.start ?: timelineEnd
+                                        val from = programme?.start ?: gap?.first ?: anchor
+                                        val until = programme?.end ?: gap?.let { it.last + 1 } ?: timelineEnd
                                         val left = ((from - anchor) / 60_000f * minuteWidth).coerceAtLeast(0f)
                                         val right = ((until - anchor) / 60_000f * minuteWidth).coerceAtMost(timelineWidth)
-                                        val width = if (programme == null) (right - left).coerceIn(1f, 140f) else (right - left).coerceAtLeast(1f)
+                                        val width = (right - left).coerceAtLeast(1f)
                                         val live = programme?.current(now) == true
                                         if (remote != null) {
-                                            val x = if (programme != null) left else ((at - anchor) / 60_000f * minuteWidth)
-                                                .coerceIn(left, (right - width).coerceAtLeast(left))
                                             TvProgramme(programme?.title ?: if (channel.id in fetching) "Loading listings…" else "No programme information",
                                                 live, programme == null, programme != null && state.reminders.any { it.matches(channel, programme) },
-                                                size, scroll, x, width, remote.cell(channel.id, true, programme, selected,
+                                                size, scroll, left, width, remote.cell(channel.id, true, programme, selected,
                                                     requestedSlot?.takeIf { selected != null }),
                                                 click = { choose(channel, programme, true, false) },
-                                                hold = programme?.let { { programmeMenu = channel to it } })
+                                                hold = { favourite(channel) })
                                             return
                                         }
                                         val shape = RoundedCornerShape(7.dp)
@@ -838,7 +853,13 @@ internal fun guideShortcuts(now: Long, zone: ZoneId): List<Pair<String, Long>> {
                                     for (programme in renderedProgrammes) {
                                         if (programme != slotProgramme) key(programme.start) { programmeCell(programme) }
                                     }
-                                    if (slot != null) programmeCell(slotProgramme, slot)
+                                    for (gap in gaps) {
+                                        if (gap != slotGap && gap.last >= anchor + renderTicks.first * 1_800_000L &&
+                                            gap.first < anchor + (renderTicks.last + 1) * 1_800_000L) {
+                                            key("gap", gap.first) { programmeCell(null, gap = gap) }
+                                        }
+                                    }
+                                    if (slot != null) programmeCell(slotProgramme, slot, slotGap)
                                     else if (emptyViewport) {
                                         val source = state.sources.firstOrNull { it.id == channel.sourceId }
                                         val pending = !BuildConfig.IS_FIRE_TV && (channel.id in fetching || source?.status == "syncing")

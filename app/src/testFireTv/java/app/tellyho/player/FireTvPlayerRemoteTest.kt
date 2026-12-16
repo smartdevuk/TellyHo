@@ -414,11 +414,20 @@ class FireTvGuideRemoteTest {
             activity.library.state.value.items.size >= 120
         }
         assertEquals("", activity.library.state.value.filters.category)
+        compose.onNodeWithContentDescription("Channel groups").assertIsDisplayed().assert(hasStateDescription("All channels"))
+        compose.onNodeWithContentDescription(names.first()).assertIsFocused()
+        compose.runOnIdle { captureApp(activity, "fire-tv-guide-beside") }
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithContentDescription(names[1]).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription("Channel groups").assertIsFocused().assert(hasStateDescription("All channels"))
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithContentDescription("Channel groups").assertDoesNotExist()
         compose.onNodeWithContentDescription(names.first()).assertIsFocused()
         compose.onNodeWithContentDescription("TV guide grid").assertIsDisplayed()
     }
 
+    @OptIn(ExperimentalTestApi::class)
     @Test fun backOpensGuideFromAnErrorAndRemoteSelectionKeepsItOpen() {
         compose.runOnIdle {
             val channels = seedGuide(compose.activity)
@@ -427,14 +436,14 @@ class FireTvGuideRemoteTest {
         compose.waitUntil(10000) { compose.activity.library.state.value.items.size == 8 && compose.activity.playback.state.value.error.isNotBlank() }
         compose.onNodeWithText("Retry").assertIsFocused()
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        compose.onNodeWithContentDescription("Channel 1 FHD").assertIsFocused()
+        compose.onNode(hasText("Programme 1") and hasClickAction()).assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithContentDescription("Channel 2 FHD").assertIsFocused()
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNode(hasText("Programme 2") and hasClickAction()).assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNode(hasText("Programme 3") and hasClickAction()).assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription("Channel 3 FHD").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNode(hasText("Programme 3") and hasClickAction()).assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_UP)
         compose.onNode(hasText("Programme 2") and hasClickAction()).assertIsFocused()
@@ -448,6 +457,13 @@ class FireTvGuideRemoteTest {
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithContentDescription("Main navigation").assertIsDisplayed()
         compose.runOnIdle { assertFalse(compose.activity.playback.state.value.fullscreen) }
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("Stay").assertIsFocused().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionCenter) }
+        compose.onNodeWithText("Exit").assertDoesNotExist()
+        compose.runOnIdle {
+            assertFalse(compose.activity.isFinishing)
+            assertEquals("channel-2", compose.activity.playback.state.value.playing?.item?.id)
+        }
     }
 
     @Test fun thePhysicalPlayPauseButtonTogglesOnlyOncePerPress() {

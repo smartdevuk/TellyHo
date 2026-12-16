@@ -5,6 +5,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 internal class FireTvPlayerData(
@@ -139,6 +140,14 @@ internal fun LibraryStore.tvHistory(confirmed: List<String>, saved: List<Channel
     // The preference may name Favourites even when it was empty on entry. Stay on the current
     // channel as people build their first list, and switch only when they explicitly ask.
     val effective = lineup.filters ?: filters
+    val warmGuide = live && !loading && !state.loading && state.section != Section.Guide && current.id == confirmed.firstOrNull()
+    LaunchedEffect(warmGuide, current.id, effective, changes) {
+        if (!warmGuide) return@LaunchedEffect
+        // Leave startup and quick channel changes alone. Disposing the full-screen player cancels this read.
+        playback.state.first { it.isPlaying && it.playing?.item?.id == current.id }
+        delay(350)
+        if (playback.state.value.isPlaying) library.warmTvGuide(effective, current.id)
+    }
     val hasFavourites = if (state.loading) lineup.favourites.isNotEmpty() else state.favourites.hasChannelsFor(effective.source)
     val channels = remember(lineup.channels, effective, state.favourites, state.loading) {
         if (state.loading || !effective.favourites) lineup.channels

@@ -20,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -60,7 +61,7 @@ internal fun LibraryStore.tvGroupCounts(state: LibraryState): FireTvGroupCounts 
         library.cancelTvGroupPreview()
         rail()
     }
-    BackHandler(onBack = ::leave)
+    BackHandler(enabled = !session.besideGroups, onBack = ::leave)
     DisposableEffect(library) { onDispose { library.cancelTvGroupPreview() } }
     val settings = remember(library) { FireTvRemoteSettings.load(library.repository.preferences) }
     val counts by produceState<FireTvGroupCounts?>(null, state.filters.source, state.filters.catchup,
@@ -71,7 +72,6 @@ internal fun LibraryStore.tvGroupCounts(state: LibraryState): FireTvGroupCounts 
     }
     FireTvGroupList(state, settings, library.guidePreferences, filter = { update ->
         library.commitTvGroup(update(state.filters))
-        session.focusFirstChannel()
     }, close = {
         if (session.groups) {
             library.cancelTvGroupPreview()
@@ -87,17 +87,27 @@ internal fun LibraryStore.tvGroupCounts(state: LibraryState): FireTvGroupCounts 
             }
             else -> session.closeGroups()
         }
-    }, modifier = Modifier.fillMaxHeight().width(296.dp).padding(end = 8.dp), counts = counts, preview = { filters ->
-        if (session.groups) {
-            if (filters == null) library.cancelTvGroupPreview() else library.previewTvGroup(filters)
-        }
-    })
+    }, modifier = Modifier.fillMaxHeight().width(296.dp).padding(end = 8.dp), counts = counts,
+        active = !session.besideGroups, enter = session::focusFirstChannel, beside = session::focusFirstBesideGroups,
+        preview = { filters ->
+            if (session.groups && !session.besideGroups) {
+                if (filters == null) library.cancelTvGroupPreview() else library.previewTvGroup(filters)
+            }
+        })
 }
 
 private data class GuideGroup(
     val title: String, val icon: ImageVector, val active: Boolean = false,
     val category: String? = null, val collection: String = "", val tool: GuideTool? = null, val combined: Boolean = false,
 ) {
+    fun size(counts: FireTvGroupCounts, filters: Filters) = when {
+        tool == GuideTool.Favourites -> counts.favourites
+        combined -> filters.selectedGroups.sumOf { counts.categories[it] ?: 0 }
+        category != null -> counts.categories[category] ?: 0
+        collection.isNotEmpty() -> counts.collections[collection] ?: 0
+        else -> counts.total
+    }
+
     fun destination(origin: Filters, hasFavourites: Boolean): Filters? {
         val base = origin.copy(limit = 120, search = "", favourites = false)
         return when {
@@ -132,9 +142,10 @@ private fun groupRows(state: LibraryState, filters: Filters, order: FireTvGroups
 @Composable internal fun FireTvGroupList(state: LibraryState, settings: FireTvRemoteSettings, preferences: SharedPreferences,
                                        filter: ((Filters) -> Filters) -> Unit, close: () -> Unit, rail: (() -> Unit)?,
                                        toolsAction: (GuideTool) -> Unit, modifier: Modifier,
-                                       counts: FireTvGroupCounts? = null, preview: ((Filters?) -> Unit)? = null) {
+                                       counts: FireTvGroupCounts? = null, active: Boolean = true, enter: () -> Unit = close,
+                                       beside: () -> Unit = close, preview: ((Filters?) -> Unit)? = null) {
     // The guide changes behind the drawer. Only committed selections get a tick or change the next opening position.
-    val origin = remember(state.filters.source, state.loading) { state.filters }
+    var origin by remember(state.filters.source, state.loading) { mutableStateOf(state.filters) }
     val hasFavourites = remember(state.favourites, origin.source) { state.hasTvFavourites }
     val filters = remember(origin, state.categories, state.collections, hasFavourites, state.loading) {
         if (state.loading) origin else origin.availableGuideGroups(state.categories, state.collections, origin.source, hasFavourites)
@@ -158,8 +169,8 @@ private fun groupRows(state: LibraryState, filters: Filters, order: FireTvGroups
     KeepOptionVisible(rows, index)
     val latestPreview by rememberUpdatedState(preview)
     val focusedGroup = options[index]
-    LaunchedEffect(browsing, focusedGroup, filters, hasFavourites, state.loading, settings.scrollSpeed) {
-        if (!browsing || latestPreview == null || state.loading) return@LaunchedEffect
+    LaunchedEffect(active, browsing, focusedGroup, filters, hasFavourites, state.loading, settings.scrollSpeed) {
+        if (!active || !browsing || latestPreview == null || state.loading) return@LaunchedEffect
         // Wait beyond the repeat interval so a held button skips intermediate SQLite reads.
         delay(maxOf(160L, settings.scrollSpeed.repeatMillis + 50L))
         if (options[index] == focusedGroup) latestPreview?.invoke(focusedGroup.destination(filters, hasFavourites))
@@ -179,8 +190,11 @@ private fun groupRows(state: LibraryState, filters: Filters, order: FireTvGroups
     fun select(group: GuideGroup, right: Boolean = false) {
         val destination = group.destination(filters, hasFavourites)
         if (destination != null) {
+            browsing = false
+            origin = destination
             filter { destination }
-            close()
+            if (right) enter()
+            else if (counts?.let { group.size(it, filters) } != 0) beside()
         } else if (!right && group.tool != null) {
             toolsAction(group.tool)
         } else {
@@ -194,7 +208,7 @@ private fun groupRows(state: LibraryState, filters: Filters, order: FireTvGroups
             saved = saved.toggle(category)
         }
     }
-    DisposableEffect(options) { onDispose { cancel() } }
+    DisposableEffect(options, active) { onDispose { cancel() } }
     fun navigate(event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         if (event.isCanceled || !event.keyCode.isSelectButton) cancel()
@@ -250,7 +264,7 @@ private fun groupRows(state: LibraryState, filters: Filters, order: FireTvGroups
         }
         return true
     }
-    GuidePanelBody("Channel groups", options[index].title, modifier.width(382.dp), ::navigate) {
+    GuidePanelBody("Channel groups", options[index].title, modifier.width(382.dp), ::navigate, active) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Channel groups", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Foreground)
             val count = when {
@@ -271,13 +285,13 @@ private fun groupRows(state: LibraryState, filters: Filters, order: FireTvGroups
         }
         LazyColumn(Modifier.weight(1f), state = rows, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             itemsIndexed(options) { row, option ->
-                val focused = row == index
+                val focused = active && row == index
                 val pinned = option.category in saved.pinned
                 val recent = !pinned && option.category in saved.recent
                 val tint = if (focused) Background else if (option.active) Mint else Foreground
                 Row(Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(7.dp))
                     .background(if (focused) Mint else if (option.active) Selection else Color.Transparent)
-                    .clickable { select(option) }.padding(horizontal = 9.dp),
+                    .focusProperties { canFocus = false }.clickable { select(option) }.padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     when {
                         pinned -> Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(18.dp), tint = if (focused) tint else Mint)
@@ -289,19 +303,18 @@ private fun groupRows(state: LibraryState, filters: Filters, order: FireTvGroups
                         color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (option.active) Icon(Icons.Outlined.Check, "Selected", Modifier.size(16.dp), tint = tint)
                     if (counts != null && option.tool != GuideTool.AllGroups) {
-                        val size = when {
-                            option.tool == GuideTool.Favourites -> counts.favourites
-                            option.combined -> filters.selectedGroups.sumOf { counts.categories[it] ?: 0 }
-                            option.category != null -> counts.categories[option.category] ?: 0
-                            option.collection.isNotEmpty() -> counts.collections[option.collection] ?: 0
-                            else -> counts.total
-                        }
+                        val size = option.size(counts, filters)
                         Text(size.toString(), fontSize = 12.sp, color = if (focused || option.active) tint else Muted)
                     }
                 }
             }
         }
-        if (hints) {
+        if (hints && !active) {
+            Text("←  Groups    →  Programme", color = Foreground, fontSize = 12.sp,
+                modifier = Modifier.padding(start = 6.dp, top = 5.dp))
+            Text("Select to watch", color = Mint, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
+                modifier = Modifier.padding(start = 6.dp, top = 3.dp))
+        } else if (hints) {
             val hint = when {
                 options[index].category in saved.pinned -> "Hold Select to unpin group"
                 options[index].category != null -> "Hold Select to pin group"
@@ -310,7 +323,7 @@ private fun groupRows(state: LibraryState, filters: Filters, order: FireTvGroups
                 else -> "Hold Select on a group to pin it"
             }
             val direct = options[index].destination(filters, hasFavourites) != null
-            Text(if (direct) "Select or → to open channels" else "→ to return to the guide",
+            Text(if (direct) "Select  Browse channels    →  Guide" else "→ to return to the guide",
                 color = Foreground, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp, top = 5.dp))
             Text(hint, color = Mint, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
                 modifier = Modifier.padding(start = 6.dp, top = 3.dp))

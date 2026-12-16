@@ -122,6 +122,42 @@ class FireTvFavouriteSetupTest {
         assertNull(compose.activity.playback.state.value.playing)
     }
 
+    @Test fun settingsReordersFavouritesFromTheHeaderAndFromTheSelectedChannel() {
+        compose.runOnIdle {
+            resetGuidePreferences(compose.activity)
+            seedGuide(compose.activity).take(4).forEach { library.repository.store.toggleFavourite(it) }
+            library.navigate(Section.Settings)
+        }
+        compose.waitUntil(10000) { library.state.value.let { it.section == Section.Settings && !it.loading && it.favourites.size == 4 } }
+        compose.onNodeWithText("Favourites").performSemanticsAction(SemanticsActions.RequestFocus)
+            .performKeyInput { pressKey(Key.DirectionCenter) }
+        compose.onNodeWithContentDescription("Move Channel 2 FHD up").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Move Channel 2 FHD down").assertDoesNotExist()
+        compose.onNodeWithText("Set up favourites").performSemanticsAction(SemanticsActions.RequestFocus)
+            .performKeyInput { pressKey(Key.DirectionRight) }
+        compose.onNodeWithText("Reorder favourites").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        val order = compose.onNodeWithContentDescription("Favourite order")
+        fun waitForChannel(name: String) {
+            compose.waitUntil(10000) { compose.onAllNodes(hasStateDescription(name)).fetchSemanticsNodes().isNotEmpty() }
+            order.assertIsFocused().assert(hasStateDescription(name))
+        }
+        waitForChannel("Channel 1 FHD")
+        order.performKeyInput { pressKey(Key.Back) }
+        order.assertDoesNotExist()
+        compose.onNodeWithContentDescription("Reorder Channel 2 FHD").performSemanticsAction(SemanticsActions.RequestFocus)
+            .performKeyInput { pressKey(Key.DirectionCenter) }
+        waitForChannel("Channel 2 FHD")
+        order.performKeyInput { pressKey(Key.DirectionCenter) }
+        order.performKeyInput { pressKey(Key.DirectionUp) }
+        order.performKeyInput { pressKey(Key.DirectionCenter) }
+        compose.waitUntil(10000) { library.state.value.favourites.firstOrNull()?.itemId == "channel-2" }
+        order.performKeyInput { pressKey(Key.Back) }
+        order.assertDoesNotExist()
+        compose.onNodeWithText("Favourites").assertIsSelected()
+        assertEquals(listOf("channel-2", "channel-1", "channel-3", "channel-4"), library.repository.store.favourites().map { it.itemId })
+        assertNull(compose.activity.playback.state.value.playing)
+    }
+
     @Test fun setupFromSettingsCanPinAGroupAndOpenTheSavedGuideWithPlayPause() {
         compose.runOnIdle {
             resetGuidePreferences(compose.activity)
@@ -132,6 +168,7 @@ class FireTvFavouriteSetupTest {
         fun choose(label: String) = compose.onNodeWithText(label).performSemanticsAction(SemanticsActions.RequestFocus)
             .performKeyInput { pressKey(Key.DirectionCenter) }
         choose("Favourites")
+        compose.onNodeWithText("Reorder favourites").assertDoesNotExist()
         choose("Set up favourites")
         compose.waitUntil(10000) { compose.onAllNodes(hasStateDescription("Channel 1 FHD")).fetchSemanticsNodes().isNotEmpty() }
         editor.assertIsFocused().performKeyInput { pressKey(Key.DirectionLeft) }

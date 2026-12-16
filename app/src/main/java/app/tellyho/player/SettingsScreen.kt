@@ -92,7 +92,7 @@ import kotlinx.coroutines.withContext
             "Remote control" -> FireTvRemotePanel(repository.preferences)
             "Collections" -> if (viewModel != null) CollectionSettings(state.collections, viewModel)
             "Favourites" -> FavouriteSettings(state.favourites, state.sources, reorder, removeFavourite, exportFavourites, importFavourites,
-                setupFavourites.takeIf { BuildConfig.IS_FIRE_TV })
+                setupFavourites.takeIf { BuildConfig.IS_FIRE_TV }, viewModel.takeIf { BuildConfig.IS_FIRE_TV })
             else -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 if (appUpdates != null) {
                     AppUpdateSettings(appUpdates) { apk -> launchAppUpdate(context, apk) }
@@ -173,8 +173,18 @@ import kotlinx.coroutines.withContext
         Switch(checked, change, modifier = Modifier.fireTvFocus())
     }
 }
-@Composable private fun FavouriteSettings(saved: List<Favourite>, sources: List<Source>, reorder: (List<String>) -> Unit, remove: (String) -> Unit, export: () -> Unit, restore: () -> Unit, setup: (() -> Unit)?) {
+@Composable private fun FavouriteSettings(saved: List<Favourite>, sources: List<Source>, reorder: (List<String>) -> Unit,
+                                         remove: (String) -> Unit, export: () -> Unit, restore: () -> Unit,
+                                         setup: (() -> Unit)?, tvLibrary: LibraryViewModel?) {
     var items by remember(saved) { mutableStateOf(saved) }
+    var reorderTarget by remember { mutableStateOf<String?>(null) }
+    val firstMovable = remember(tvLibrary, saved) {
+        if (tvLibrary == null) null
+        else saved.asSequence().mapNotNull { it.channel }.take(2).toList().takeIf { it.size == 2 }?.first()
+    }
+    if (tvLibrary != null && reorderTarget != null) {
+        FireTvFavouriteReorder(tvLibrary, reorderTarget) { reorderTarget = null }
+    }
     val rowPixels = with(LocalDensity.current) { 66.dp.toPx() }
     fun move(id: String, by: Int) {
         val from = items.indexOfFirst { it.id == id }
@@ -183,14 +193,25 @@ import kotlinx.coroutines.withContext
         items = items.toMutableList().apply { add(target, removeAt(from)) }
     }
     Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Your channels, your order", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            if (setup != null) FilledTonalButton(onClick = setup, modifier = Modifier.fireTvFocus()) {
-                Icon(Icons.Outlined.FavoriteBorder, null, Modifier.size(17.dp))
-                Text("Set up favourites", modifier = Modifier.padding(start = 7.dp), fontSize = 13.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (setup == null) Text("Your channels, your order", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            else {
+                FilledTonalButton(onClick = setup, modifier = Modifier.fireTvFocus()) {
+                    Icon(Icons.Outlined.FavoriteBorder, null, Modifier.size(17.dp))
+                    Text("Set up favourites", modifier = Modifier.padding(start = 7.dp), fontSize = 13.sp)
+                }
+                if (firstMovable != null) FilledTonalButton(onClick = { reorderTarget = firstMovable.id },
+                    modifier = Modifier.fireTvFocus()) {
+                    Icon(Icons.Outlined.SwapVert, null, Modifier.size(17.dp))
+                    Text("Reorder favourites", modifier = Modifier.padding(start = 7.dp), fontSize = 13.sp)
+                }
             }
         }
-        val orderHint = if (BuildConfig.IS_FIRE_TV) "Select an up or down arrow to move a channel." else "Hold a handle to drag, or use the arrows."
+        val orderHint = when {
+            !BuildConfig.IS_FIRE_TV -> "Hold a handle to drag, or use the arrows."
+            firstMovable != null -> "Select the move icon beside a channel to start reordering there."
+            else -> "Save at least two available channels to reorder them."
+        }
         Text("$orderHint Your order saves automatically. Missing channels stay in this list and reconnect when available.", color = Muted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 7.dp, bottom = 14.dp))
         if (items.isEmpty()) QuietEmpty("Keep your channels close.", if (setup == null) "Use the hearts in Live TV to add favourites."
             else "Choose Set up favourites here or hold Select on a channel name in the guide.", icon = Icons.Outlined.FavoriteBorder)
@@ -210,8 +231,14 @@ import kotlinx.coroutines.withContext
                         Text(favourite.channel?.name ?: favourite.name, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(if (favourite.channel == null) "Unavailable · kept in your list" else sources.find { it.id == favourite.sourceId }?.name.orEmpty(), fontSize = 9.sp, color = if (favourite.channel == null) MaterialTheme.colorScheme.error else Muted)
                     }
-                    SmallIcon(Icons.Outlined.ArrowUpward, "Move ${favourite.name} up", enabled = position > 0, modifier = Modifier.width(36.dp)) { move(favourite.id, -1); reorder(items.map { it.id }) }
-                    SmallIcon(Icons.Outlined.ArrowDownward, "Move ${favourite.name} down", enabled = position < items.lastIndex, modifier = Modifier.width(36.dp)) { move(favourite.id, 1); reorder(items.map { it.id }) }
+                    if (!BuildConfig.IS_FIRE_TV) {
+                        SmallIcon(Icons.Outlined.ArrowUpward, "Move ${favourite.name} up", enabled = position > 0, modifier = Modifier.width(36.dp)) { move(favourite.id, -1); reorder(items.map { it.id }) }
+                        SmallIcon(Icons.Outlined.ArrowDownward, "Move ${favourite.name} down", enabled = position < items.lastIndex, modifier = Modifier.width(36.dp)) { move(favourite.id, 1); reorder(items.map { it.id }) }
+                    } else if (firstMovable != null && favourite.channel != null) {
+                        SmallIcon(Icons.Outlined.SwapVert, "Reorder ${favourite.channel.name}", modifier = Modifier.width(42.dp)) {
+                            reorderTarget = favourite.channel.id
+                        }
+                    }
                     SmallIcon(Icons.Outlined.DeleteOutline, "Remove ${favourite.name} from favourites", modifier = Modifier.width(36.dp)) { remove(favourite.id) }
                 }
                 HorizontalDivider(color = Line)

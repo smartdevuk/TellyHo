@@ -123,14 +123,16 @@ class FireTvNavigationRailTest {
         press(KeyEvent.KEYCODE_DPAD_UP)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         waitForSection(Section.Guide) { it.items.size == 8 }
-        compose.onNodeWithContentDescription("Channel 1 FHD").assertIsFocused()
+        compose.onNodeWithText("Programme 1").assertIsFocused()
         compose.onNodeWithContentDescription("Main navigation").assertDoesNotExist()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        compose.onNodeWithContentDescription("Channel 1 FHD").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_LEFT)
         compose.onNodeWithContentDescription("Channel groups").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_LEFT)
         compose.onNodeWithContentDescription("TV guide").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        compose.onNodeWithContentDescription("Channel 1 FHD").assertIsFocused()
+        compose.onNodeWithText("Programme 1").assertIsFocused()
         compose.onNodeWithContentDescription("Main navigation").assertDoesNotExist()
         compose.runOnIdle { assertNull(compose.activity.playback.state.value.playing) }
     }
@@ -147,6 +149,34 @@ class FireTvNavigationRailTest {
         input.assertIsFocused().assert(hasSetTextAction().not())
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNode(hasSetTextAction()).assertIsFocused()
+    }
+
+    @Test fun selectAfterPreviewKeepsGroupsBesideTheTopChannelAndRightEntersItsLiveProgramme() {
+        val activity = compose.activity
+        compose.runOnIdle { seedGuide(activity) }
+        waitForSection(Section.Guide) { it.items.size == 8 }
+        compose.onNodeWithContentDescription("Channel 5 FHD").performSemanticsAction(SemanticsActions.RequestFocus)
+        press(KeyEvent.KEYCODE_BACK)
+        val drawer = compose.onNodeWithContentDescription("Channel groups")
+        drawer.assertIsFocused().assert(hasStateDescription("All channels"))
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        compose.mainClock.advanceTimeBy(250)
+        waitForSection(Section.Guide) { it.items.size == 2 }
+        drawer.assertIsFocused().assert(hasStateDescription("Sports"))
+        assertTrue(activity.library.guideDefaults().selectedGroups.isEmpty())
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitForSection(Section.Guide) { it.filters.category == "Sports" && it.items.size == 2 }
+        val first = compose.onNodeWithContentDescription("Channel 7 FHD")
+        drawer.assertIsDisplayed().assert(hasStateDescription("Sports"))
+        first.assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        drawer.assertIsFocused().assert(hasStateDescription("Sports"))
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        first.assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        drawer.assertDoesNotExist()
+        compose.onNodeWithText("Programme 7").assertIsFocused()
+        compose.runOnIdle { assertNull(activity.playback.state.value.playing) }
     }
 
     @Test fun previewingGroupsIsTemporaryAndOnlyTheLastChoiceCanCommit() {
@@ -287,7 +317,7 @@ class FireTvNavigationRailTest {
         assertTrue(library.state.value.filters.catchup)
     }
 
-    @Test fun holdingLeftStopsAtTheChannelThenNewPressesEnterGroupsAndTheMainMenu() {
+    @Test fun holdingLeftBrowsesEarlierGapsThenBackRestoresLiveBeforeLeftEntersTheChannelGroupsAndMenu() {
         compose.runOnIdle { seedGuide(compose.activity) }
         val channel = "Channel 5 FHD"
         compose.waitUntil(10000) { compose.onAllNodesWithContentDescription(channel).fetchSemanticsNodes().isNotEmpty() }
@@ -302,9 +332,13 @@ class FireTvNavigationRailTest {
         }
         left(KeyEvent.ACTION_DOWN, 0)
         left(KeyEvent.ACTION_DOWN, duration, repeat = 1)
-        compose.onNodeWithContentDescription(channel).assertIsFocused()
+        compose.onNode(hasText("No programme information") and isFocused()).assertIsDisplayed()
         left(KeyEvent.ACTION_DOWN, duration + 50, repeat = 2)
         left(KeyEvent.ACTION_UP, duration + 100)
+        compose.onNode(hasText("No programme information") and isFocused()).assertIsDisplayed()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithText("Programme 5").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
         compose.onNodeWithContentDescription(channel).assertIsFocused()
 
         press(KeyEvent.KEYCODE_DPAD_LEFT)

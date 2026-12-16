@@ -372,6 +372,7 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
     val tvSession = if (BuildConfig.IS_FIRE_TV) remember { FireTvGuideSession() } else null
     var setupFavourites by remember { mutableStateOf(false) }
     var reorderFavourites by remember { mutableStateOf(false) }
+    var confirmExit by remember { mutableStateOf(false) }
     val openFavouriteSetup: (() -> Unit)? = if (tvSession == null) null else { { setupFavourites = true } }
     var railRequest by remember { mutableIntStateOf(0) }
     var railFocused by remember { mutableStateOf(false) }
@@ -391,7 +392,7 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
             playback.fullscreen(false)
             viewModel.navigate(Section.Settings)
         }) { filters, channel, index ->
-            channel?.let { tvSession.focusChannel(it.id) } ?: tvSession.focusGrid()
+            tvSession.focusNow(channel?.id)
             viewModel.openTvGuide(filters, index, channel?.id)
             playback.guide(true)
         }
@@ -442,7 +443,7 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
     LaunchedEffect(player.isPlaying) { if (player.isPlaying) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     LaunchedEffect(playerBounds) { videoBounds(playerBounds) }
     val contentToRail = BuildConfig.IS_FIRE_TV && !railFocused
-    BackHandler(enabled = showSource || showReminders || state.detail != null || player.fullscreen || contentToRail ||
+    BackHandler(enabled = showSource || showReminders || state.detail != null || player.fullscreen || tvSession != null ||
         (!BuildConfig.IS_FIRE_TV && !returnToPhone && state.section != Section.Home)) {
         when {
             showReminders -> showReminders = false
@@ -454,6 +455,7 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
             player.fullscreen -> playback.fullscreen(false)
             contentToRail && state.section == Section.Guide -> showGuideMenus()
             contentToRail -> { enterSection = null; railRequest++ }
+            tvSession != null -> confirmExit = true
             else -> viewModel.back()
         }
     }
@@ -470,7 +472,14 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
             playbackSettings = false
             if (tvSession != null) {
                 enterSection = section.takeUnless { it == Section.Guide }
-                if (section == Section.Guide) tvSession.focusGrid()
+                if (section == Section.Guide) {
+                    tvSession.focusNow(playingId?.takeIf { id -> state.items.any { it.id == id } })
+                    if (state.section != Section.Guide) {
+                        viewModel.openGuide()
+                        return
+                    }
+                    viewModel.guideTime(System.currentTimeMillis())
+                }
             }
             viewModel.navigate(section)
         }
@@ -599,16 +608,42 @@ private data class PlayerLayout(val playing: Playing?, val fullscreen: Boolean, 
         if (!pictureInPicture) SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(start = 12.dp, end = 12.dp, bottom = bannerInset))
         val reminder = state.reminders.firstOrNull { it.delivered && !it.shown && it.end > System.currentTimeMillis() }
-        if (reminder != null && !pictureInPicture && lifecycleState.isAtLeast(Lifecycle.State.STARTED)) ProgrammeReminderBanner(reminder,
-            watch = { viewModel.watchReminder(reminder.id) { playback.play(it) } }, dismiss = { viewModel.dismissReminder(reminder.id) }, seen = { viewModel.seenReminder(reminder.id) },
-            modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(start = 12.dp, end = 12.dp, bottom = if (player.fullscreen && !player.guide) 72.dp else bannerInset))
+        val blocked = tvSession != null && (confirmExit || setupFavourites || reorderFavourites || showSource ||
+            showReminders || state.detail != null || appUpdates?.prompt != null)
+        if (reminder != null && !blocked && !pictureInPicture && lifecycleState.isAtLeast(Lifecycle.State.STARTED)) {
+            val watch: () -> Unit = { viewModel.watchReminder(reminder.id) { playback.play(it) } }
+            val dismiss: () -> Unit = { viewModel.dismissReminder(reminder.id) }
+            val seen: () -> Unit = { viewModel.seenReminder(reminder.id) }
+            if (tvSession != null) FireTvReminderBanner(reminder, watch, dismiss, seen)
+            else ProgrammeReminderBanner(reminder, watch, dismiss, seen,
+                Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(start = 12.dp, end = 12.dp, bottom = if (player.fullscreen && !player.guide) 72.dp else bannerInset))
+        }
     }
     if (appUpdates != null) {
-        val idle = lifecycleState == Lifecycle.State.RESUMED && player.playing == null && !pictureInPicture
-        val canPrompt = idle && LocalWindowInfo.current.isWindowFocused && !state.loading && !showSource && !showReminders && !setupFavourites && !reorderFavourites && state.detail == null &&
+        val active = lifecycleState == Lifecycle.State.RESUMED && !pictureInPicture
+        val idle = active && player.playing == null
+        val tvMenu = active && tvSession != null && railFocused && !player.fullscreen
+        val canPrompt = (idle || tvMenu) && !confirmExit && LocalWindowInfo.current.isWindowFocused && !state.loading && !showSource && !showReminders && !setupFavourites && !reorderFavourites && state.detail == null &&
             state.section != Section.Settings && WindowInsets.ime.getBottom(density) == 0 &&
             state.reminders.none { it.delivered && !it.shown && it.end > System.currentTimeMillis() }
-        AppUpdateHost(appUpdates, canCheck = idle && !BuildConfig.DEBUG, canPrompt = canPrompt) { apk -> launchAppUpdate(activity, apk) }
+        AppUpdateHost(appUpdates, canCheck = (idle || active && tvSession != null) && !BuildConfig.DEBUG, canPrompt = canPrompt) { apk -> launchAppUpdate(activity, apk) }
+    }
+    if (confirmExit && tvSession != null) {
+        val stay = remember { FocusRequester() }
+        AlertDialog(onDismissRequest = { confirmExit = false },
+            title = { Text("Leave Telly Ho!") },
+            text = { Text(if (player.playing == null) "Return to Fire TV?" else "Leaving will stop playback.") },
+            dismissButton = {
+                TextButton(onClick = { confirmExit = false }, modifier = Modifier.focusRequester(stay).fireTvFocus()) { Text("Stay") }
+                LaunchedEffect(Unit) { stay.requestFocus() }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmExit = false
+                    playback.stop()
+                    activity.finish()
+                }, modifier = Modifier.fireTvFocus()) { Text("Exit") }
+            })
     }
     if (reorderFavourites && tvSession != null) FireTvFavouriteReorder(viewModel, tvSession.position?.channelId) {
         reorderFavourites = false
@@ -808,13 +843,6 @@ fun Playback.playGuide(channel: Channel, programme: Programme?) = play(channel, 
         Icon(icon, label, tint = if (selected) Mint else Muted, modifier = Modifier.size(21.dp))
         if (expanded) Text(label, fontSize = 12.sp, color = if (selected) Mint else Foreground, modifier = Modifier.padding(start = 12.dp))
         if (expanded && BuildConfig.IS_FIRE_TV) Spacer(Modifier.weight(1f))
-        if (expanded && openFilters != null) {
-            val prefs = (LocalContext.current.applicationContext as TellyHoApplication).repository.preferences
-            if (remember(prefs) { FireTvRemoteSettings.load(prefs).showHints }) {
-                Icon(Icons.Outlined.Menu, null, tint = Mint, modifier = Modifier.size(15.dp))
-                Text("Menu", fontSize = 11.sp, maxLines = 1, color = Mint, modifier = Modifier.padding(start = 4.dp, end = 4.dp))
-            }
-        }
         if (expanded && focused) Icon(Icons.Outlined.ChevronRight, null, tint = Mint, modifier = Modifier.size(17.dp))
     }
 }

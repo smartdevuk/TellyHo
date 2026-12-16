@@ -5,13 +5,13 @@
 <p align="center">
   <a href="../../releases/latest/download/Telly-Ho.apk"><img src="artwork/get-android.png" width="47%" alt="Download the Android APK for phones and tablets running Android 8 or later"></a>
   &nbsp;
-  <a href="../../releases/latest/download/Telly-Ho-Fire-TV.apk"><img src="artwork/get-fire-tv.png" width="47%" alt="Download the Fire TV APK for Android-based Fire OS 6 or later"></a>
+  <a href="../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk"><img src="artwork/get-fire-tv.png" width="47%" alt="Download the Fire TV APK for Android-based Fire OS 6 or later"></a>
 </p>
 
 <p align="center">
   <a href="#get-started">Get started</a> &nbsp; · &nbsp;
-  <a href="#fire-tv-preview">Fire TV preview</a> &nbsp; · &nbsp;
-  <a href="../../releases/latest">Release notes &amp; checksums</a> &nbsp; · &nbsp;
+  <a href="#fire-tv">Fire TV · 7.8.0</a> &nbsp; · &nbsp;
+  <a href="../../releases">Release notes &amp; checksums</a> &nbsp; · &nbsp;
   <a href="#quick-help">Quick help</a> &nbsp; · &nbsp;
   <a href="#build-it-yourself">Build from source</a>
 </p>
@@ -56,31 +56,47 @@ Connect Plex alongside your TV provider. A matching title gets one poster with a
 
 ## Get started
 
-1. **Install the right APK.** Choose [Android](../../releases/latest/download/Telly-Ho.apk) for phones and tablets running Android 8 or later. Choose [Fire TV](../../releases/latest/download/Telly-Ho-Fire-TV.apk) for Android-based Fire OS 6 or later. Devices running Vega OS can’t install these Android packages.
+1. **Install the right APK.** Choose [Android](../../releases/latest/download/Telly-Ho.apk) for phones and tablets running Android 8 or later. Choose [Fire TV](../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk) for Android-based Fire OS 6 or later. Devices running Vega OS can’t install these Android packages.
 2. **Open Telly Ho! → Add a provider.** Enter your authorised playlist URL and optional XMLTV guide, use the Xtream Codes details supplied by your provider, or choose **Connect Plex** and follow the sign-in steps.
 3. **Open Guide** after the first import. Choose a group, hold a channel logo to save it and tap a listing to play. To add another source, use **Settings → Providers → +**.
 
 On supported phones, press Home during playback for picture-in-picture.
 
-## Fire TV preview
+## Fire TV
 
-[**Download the Fire TV 0.11.4 preview**](../../releases/download/v0.11.4-firetv/Telly-Ho-Fire-TV.apk) · [Release notes and checksums](../../releases/tag/v0.11.4-firetv)
+[**Downloader code 6779018**](https://go.aftvnews.com/6779018) · [**Fire TV 7.8.0 APK**](../../releases/download/v7.8.0/Telly-Ho-Fire-TV.apk) · [Release notes and checksums](../../releases/tag/v7.8.0)
 
-Open Telly Ho! straight onto the last live channel you watched. Press **Back** to browse the guide while the picture keeps playing. If you’re browsing earlier or later programmes, **Back** returns to what’s on now. Press **Back** at the current time to open channel groups, then **Back** again for the main menu.
-
-Browse groups with **Up** and **Down**. Pause on one to preview its channels, then press **Right** or **Select** to open it on the first channel. In the main menu, **Select** shows a page and keeps the menu open. **Right** takes you into the highlighted page. Use **Search** for programmes and the rest of your library.
+Open Telly Ho! straight onto the last live channel you watched. Press **Select** for recent channels, **Right** to swap to the previous channel or **Back** to browse the guide while the picture keeps playing.
 
 <p align="center">
-  <a href="artwork/fire-tv-guide-drawer.png"><img src="artwork/fire-tv-guide-drawer.png" width="49%" alt="Full-height channel groups beside the guide with channel counts and remote shortcuts"></a>
+  <a href="artwork/fire-tv-recent.png"><img src="artwork/fire-tv-recent.png" width="49%" alt="Recent channels, programme progress and playback shortcuts over sample artwork"></a>
   <a href="artwork/fire-tv-guide.png"><img src="artwork/fire-tv-guide.png" width="49%" alt="Programme guide with a highlighted show and a live time marker"></a>
 </p>
 
+**Back** from an earlier or later programme returns to now. Press **Back** again to open channel groups, then once more for the main menu.
+
+Move **Up** or **Down** in the groups list to preview the channels. Press **Select** to browse from the first channel with the groups still in view. **Left** returns to the list. **Right** opens the guide at full width. In the guide, move between channels without losing your place in time.
+
 <p align="center">
-  <a href="artwork/fire-tv-guide-tools.png"><img src="artwork/fire-tv-guide-tools.png" width="49%" alt="Quick menu with favourite setup, reordering and catch-up filters"></a>
+  <a href="artwork/fire-tv-guide-drawer.png"><img src="artwork/fire-tv-guide-drawer.png" width="49%" alt="The first channel has focus with channel groups still visible on the left"></a>
+  <a href="artwork/fire-tv-guide-tools.png"><img src="artwork/fire-tv-guide-tools.png" width="49%" alt="Quick menu with programme options, favourite setup and catch-up filters"></a>
+</p>
+
+**Hold Select** on a programme or channel to save a favourite. For a bigger list, press **Menu → Set up favourites**. Find the FHD channels with catch-up, save them together, then put them in your preferred order.
+
+<p align="center">
+  <a href="artwork/fire-tv-favourites.png"><img src="artwork/fire-tv-favourites.png" width="49%" alt="Favourite channel setup with groups, FHD and catch-up filters"></a>
   <a href="artwork/fire-tv-reorder.png"><img src="artwork/fire-tv-reorder.png" width="49%" alt="Moving a favourite with the remote before placing it in the fourth position"></a>
 </p>
 
-Install this preview manually over an earlier public Fire TV build on Fire OS 6 or later. From 0.11.3, **Settings → Playback &amp; app → Check for updates** also finds newer Fire TV previews. Automatic checks and the buttons at the top of this page stay on the stable release.
+### Install with Downloader
+
+1. On a Fire TV running Android-based Fire OS 6 or later, install **Downloader by AFTVnews** from the Amazon Appstore.
+2. Open Downloader, enter **6779018** and choose **Go**. This code follows the current Fire TV download. For a specific version, use the APK link above.
+3. If Fire TV asks for permission, go to **Settings → My Fire TV → Developer Options**. Allow Downloader under **Install unknown apps** or use **Apps from Unknown Sources** on older sticks. If [Developer Options is hidden](https://developer.amazon.com/docs/fire-tv/connecting-adb-to-device), open **About**, highlight your device name and press **Select** seven times.
+4. Return to Downloader and choose **Install**, then **Open**. You can switch the permission off again. Add your own provider to start watching.
+
+**Already installed?** On the public 0.11.4 preview, open **Settings → Playback &amp; app → Check for updates**. You can also install over an older public build with the code above. Keep the existing app installed to preserve your favourites and settings. Version 7.8.0 checks daily for stable Fire TV releases and lets you choose when to install.
 
 <details>
 <summary><strong>Fire TV remote shortcuts</strong></summary>
@@ -90,16 +106,17 @@ With live TV full screen and the controls hidden, press **Right** to swap betwee
 | Button | Full-screen live TV | TV guide |
 | --- | --- | --- |
 | Up / Down | Change channel. Hold to browse and release to tune. | Stay at the same time as you move through channels. Up from the first row reaches Favourites. |
-| Left | Browse channels. Press again for groups. | Previous programme. Hold on a future show to return to now. Hold on a current or past show to reach the channel name. |
+| Left | Browse channels. Press again for groups. | On a live programme, tap for the channel name or hold to browse earlier shows. From the future, hold to step back and stop at now. |
 | Right | Previous channel | Next programme |
 | Select | Recent channels | Preview a live channel. Select it again for full screen. |
-| Hold Select | Quick actions | Toggle a favourite on a channel name or see options on a programme. |
+| Hold Select | Quick actions | Add or remove a favourite from a channel name or programme. |
 | Menu | Quick actions | Quick menu with favourites, catch-up, groups, search and dates |
 | Back | Close the overlay or open the guide | Return to now → channel groups → main menu. Hold to return to the video. |
 | Rewind / Fast Forward | Page through the channel browser when open | Move a page up / down |
 
 * **Build a list** with **Menu → Set up favourites**. Search by group or channel, narrow the list to FHD and catch-up, then press Select on each channel you want. Back saves and closes. Play/Pause saves and opens the favourites guide.
-* **Reorder favourites** with **Menu → Reorder favourites** once you have two available channels saved. Press Select to pick one up, then move it with Up and Down. Rewind and Fast Forward move a page. Hold either to jump to the top or bottom. Select saves the move. Back cancels it.
+* **Reorder favourites** from **Menu → Reorder favourites** or **Settings → Favourites**. Press Select to pick one up, then move it with Up and Down. Rewind and Fast Forward move a page. Hold either to jump to the top or bottom. Select saves the move. Back cancels it.
+* **Open programme options** from the Quick menu. When a reminder appears, **Watch** has focus. Press Right to choose **Dismiss** or leave it for ten seconds to keep watching.
 * **Find groups** with **Back** at the current time or **Menu → Channel groups**. Hold Select on a group to pin it. Rewind and Fast Forward page through groups. Hold either to jump to the top or bottom. Press Menu in the list to search or combine groups. Back keeps your original group and opens the main menu.
 * **Filter from any row** with **Menu**. Select toggles Favourites. Right → Select toggles Catch-up only. An empty favourites list opens All channels.
 

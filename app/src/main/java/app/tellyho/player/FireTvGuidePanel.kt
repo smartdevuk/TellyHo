@@ -52,6 +52,7 @@ internal enum class GuideTool(val title: String, val icon: ImageVector) {
     Previous("Previous day", Icons.Outlined.SkipPrevious),
     Next("Next day", Icons.Outlined.SkipNext),
     Appearance("Guide options", Icons.Outlined.Tune),
+    Programme("Programme options", Icons.Outlined.Info),
     ClearSearch("Clear search", Icons.Outlined.Close),
     AllGroups("Search or combine groups", Icons.AutoMirrored.Outlined.ManageSearch)
 }
@@ -117,8 +118,9 @@ private fun groupTitle(state: LibraryState): String {
                 val hint by remember(session) {
                     derivedStateOf(structuralEqualityPolicy()) {
                         when {
-                            session.inTimeline && session.inFuture(System.currentTimeMillis()) -> "Hold ←  Now"
-                            session.inTimeline -> "Hold ←  Channels"
+                            session.inTimeline && session.atNow(System.currentTimeMillis()) -> "← Channels  ·  Hold for past"
+                            session.inTimeline && session.inFuture(System.currentTimeMillis()) -> "Hold ←  Scroll to now"
+                            session.inTimeline -> "← Earlier  ·  Back to now"
                             session.highlighted?.first?.favourite == true -> "Hold Select  ·  Unfavourite"
                             else -> "Hold Select  ·  Favourite"
                         }
@@ -135,29 +137,29 @@ private fun groupTitle(state: LibraryState): String {
 
 @Composable internal fun FireTvGuidePanel(state: LibraryState, groups: Boolean, hasVideo: Boolean, canSetUp: Boolean,
                                          settings: FireTvRemoteSettings, preferences: SharedPreferences, filter: ((Filters) -> Filters) -> Unit,
-                                         close: () -> Unit, rail: (() -> Unit)?, toolsAction: (GuideTool) -> Unit) {
+                                         hasProgramme: Boolean, close: () -> Unit, rail: (() -> Unit)?, toolsAction: (GuideTool) -> Unit) {
     BackHandler(onBack = close)
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .48f))) {
         if (groups) {
             FireTvGroupList(state, settings, preferences, filter, close, rail, toolsAction, Modifier.align(Alignment.CenterStart))
         } else {
-            FireTvQuickMenu(state, hasVideo, canSetUp, settings.showHints, close, toolsAction, Modifier.align(Alignment.CenterEnd))
+            FireTvQuickMenu(state, hasVideo, canSetUp, hasProgramme, settings.showHints, close, toolsAction, Modifier.align(Alignment.CenterEnd))
         }
     }
 }
 
 @Composable internal fun GuidePanelBody(title: String, selection: String, modifier: Modifier, input: (KeyEvent) -> Boolean,
-                                        content: @Composable ColumnScope.() -> Unit) {
+                                        active: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(active) { if (active) focus.requestFocus() }
     Column(modifier.clip(RoundedCornerShape(16.dp)).background(Panel)
         .border(1.dp, Line, RoundedCornerShape(16.dp)).focusRequester(focus)
-        .onPreviewKeyEvent { input(it.nativeKeyEvent) }
+        .onPreviewKeyEvent { active && input(it.nativeKeyEvent) }
         .semantics { contentDescription = title; stateDescription = selection }
-        .focusable().padding(horizontal = 12.dp, vertical = 9.dp), content = content)
+        .focusable(enabled = active).padding(horizontal = 12.dp, vertical = 9.dp), content = content)
 }
 
-@Composable private fun FireTvQuickMenu(state: LibraryState, hasVideo: Boolean, canSetUp: Boolean, hints: Boolean,
+@Composable private fun FireTvQuickMenu(state: LibraryState, hasVideo: Boolean, canSetUp: Boolean, hasProgramme: Boolean, hints: Boolean,
                                        close: () -> Unit, select: (GuideTool) -> Unit, modifier: Modifier) {
     val filters = state.filters
     val canReorder = remember(state.favourites, filters.source) {
@@ -165,11 +167,12 @@ private fun groupTitle(state: LibraryState): String {
             it.channel != null && (filters.source.isBlank() || it.sourceId == filters.source)
         }.take(2).count() == 2
     }
-    val actions = remember(hasVideo, canSetUp, canReorder, filters.search) {
+    val actions = remember(hasVideo, canSetUp, canReorder, hasProgramme, filters.search) {
         buildList {
             add(listOf(GuideTool.Favourites, GuideTool.Catchup))
             if (canSetUp) add(listOfNotNull(GuideTool.Setup, GuideTool.Reorder.takeIf { canReorder }))
             add(listOf(GuideTool.Groups, GuideTool.Search))
+            if (hasProgramme) add(listOf(GuideTool.Programme))
             add(listOf(GuideTool.Now, GuideTool.Date))
             add(listOf(GuideTool.Previous, GuideTool.Next))
             add(listOfNotNull(GuideTool.Appearance, GuideTool.Video.takeIf { hasVideo }))
@@ -248,10 +251,11 @@ private fun groupTitle(state: LibraryState): String {
             val hint = when (current) {
                 GuideTool.Favourites -> if (canSetUp && !state.hasTvFavourites)
                     "Select to set up favourites, or hold Select on a channel."
-                else "Hold Select on a channel to add or remove a favourite."
+                else "Hold Select on a channel or show to toggle a favourite."
                 GuideTool.Catchup -> if (filters.catchup) "Select to show channels without catch-up too."
                     else "Show only channels that can replay past programmes."
                 GuideTool.Groups -> "Hold Select to pin a group. Press Menu to search groups."
+                GuideTool.Programme -> "Watch from the start, follow a show or set a reminder."
                 GuideTool.Setup -> "Pick several channels without starting playback."
                 GuideTool.Reorder -> "Pick a favourite, move it with the arrows and press Select."
                 GuideTool.Search -> "Find channels and programmes live or starting soon."

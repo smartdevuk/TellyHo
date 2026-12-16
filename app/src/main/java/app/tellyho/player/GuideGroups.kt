@@ -3,6 +3,7 @@ package app.tellyho.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -18,7 +19,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -158,6 +161,8 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val focus = remember { FocusRequester() }
+        val selection = remember { FocusRequester() }
+        val firstOption = remember { FocusRequester() }
         val remote = if (shortcuts == null) Modifier else Modifier.onPreviewKeyEvent {
             val event = it.nativeKeyEvent
             if (event.keyCode != android.view.KeyEvent.KEYCODE_MENU) false else {
@@ -173,6 +178,28 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
                 val compact = maxHeight < 460.dp
                 val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
                 val twoColumns = maxWidth >= (346 * LocalDensity.current.fontScale).dp
+                // The full-width search and grid are closer to one another than to the button
+                // at the right edge. Give the selection row an explicit stop in both directions.
+                val remoteSelection = shortcuts != null && (!compact || !keyboard)
+                if (shortcuts != null) LaunchedEffect(multiple) {
+                    if (multiple && remoteSelection) selection.requestFocus()
+                }
+                val searchFocus = if (!remoteSelection) Modifier else Modifier.focusProperties { down = selection }
+                val providerPicker = providers.size > 1 && !multiple
+                val allGroups = !multiple && query.isBlank()
+                val selectionFocus = if (!remoteSelection) Modifier else Modifier.focusRequester(selection).focusProperties {
+                    up = focus
+                    if (grid.firstVisibleItemIndex == 0 && (allGroups || collections.isNotEmpty() || matches.isNotEmpty()) && !providerPicker) {
+                        down = firstOption
+                    }
+                }
+                fun entry(first: Boolean) = if (remoteSelection && first && !providerPicker)
+                    Modifier.focusRequester(firstOption) else Modifier
+                val gridFocus = if (!remoteSelection) Modifier else Modifier.focusProperties {
+                    onExit = {
+                        if (requestedFocusDirection == FocusDirection.Up) selection.requestFocus()
+                    }
+                }.focusGroup()
                 Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 10.dp)) {
                     if (!compact) Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Channel groups", modifier = Modifier.weight(1f), fontSize = 21.sp,
@@ -185,7 +212,7 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (BuildConfig.IS_FIRE_TV) LaunchedEffect(Unit) { focus.requestFocus() }
-                        LibraryTextField(query, { query = it }, Modifier.weight(1f).focusRequester(focus),
+                        LibraryTextField(query, { query = it }, Modifier.weight(1f).focusRequester(focus).then(searchFocus),
                             leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(20.dp)) },
                             placeholder = { Text("Search groups", fontSize = 14.sp) },
                             trailingIcon = {
@@ -193,7 +220,7 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
                             })
                         if (compact) SmallIcon(Icons.Outlined.Close, "Close groups", action = close)
                     }
-                    if (!compact || !keyboard) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    if (!compact || !keyboard) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(selectionFocus),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         if (!multiple) {
                             Text("${matches.size} groups", Modifier.weight(1f), color = Muted, fontSize = 13.sp)
@@ -214,25 +241,26 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
                     }
                     LazyVerticalGrid(
                         columns = if (twoColumns) GridCells.Adaptive(154.dp) else GridCells.Fixed(1),
-                        state = grid, modifier = Modifier.fillMaxWidth().weight(1f),
+                        state = grid, modifier = Modifier.fillMaxWidth().weight(1f).then(gridFocus),
                         horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
                         contentPadding = PaddingValues(bottom = 6.dp)
                     ) {
-                        if (providers.size > 1 && !multiple) item(span = { GridItemSpan(maxLineSpan) }) {
+                        if (providerPicker) item(span = { GridItemSpan(maxLineSpan) }) {
                             Picker("All providers", providers.firstOrNull { it.id == current.source }?.name.orEmpty(),
                                 providers.map { it.name }) { provider ->
                                 filter { it.copy(source = providers.firstOrNull { source -> source.name == provider }?.id.orEmpty(),
                                     favourites = false, category = "", collection = "", groups = emptySet()) }
                             }
                         }
-                        if (!multiple && query.isBlank()) item(span = { GridItemSpan(maxLineSpan) }) {
+                        if (allGroups) item(span = { GridItemSpan(maxLineSpan) }) {
                             GroupOption("All groups", current.collection.isBlank() && selected.isEmpty(),
-                                Icons.Outlined.GridView) { apply(emptySet()) }
+                                Icons.Outlined.GridView, modifier = entry(true)) { apply(emptySet()) }
                         }
                         if (collections.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) { GroupHeading("My collections") }
                             items(collections, key = { "collection:" + it.id }) { collection ->
-                                GroupOption(collection.name, collection.id == current.collection, Icons.Outlined.FolderOpen) {
+                                GroupOption(collection.name, collection.id == current.collection, Icons.Outlined.FolderOpen,
+                                    modifier = entry(!allGroups && collection == collections.first())) {
                                     apply(emptySet(), collection.id)
                                 }
                             }
@@ -245,7 +273,8 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
                                 group in shortcuts.recent -> Icons.Outlined.History
                                 else -> null
                             }
-                            GroupOption(group, group in selected, icon = badge, multiple = multiple) {
+                            GroupOption(group, group in selected, icon = badge, multiple = multiple,
+                                modifier = entry(!allGroups && collections.isEmpty() && group == matches.first())) {
                                 if (!multiple) apply(setOf(group))
                                 else selected = if (group in selected) selected - group else selected + group
                             }
@@ -280,11 +309,12 @@ internal fun sortedGroups(categories: List<String>, chosen: Set<String>): List<S
     Text(label, color = Muted, modifier = Modifier.padding(vertical = 6.dp), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
 }
 
-@Composable private fun GroupOption(name: String, chosen: Boolean, icon: ImageVector? = null, multiple: Boolean = false, onClick: () -> Unit) {
+@Composable private fun GroupOption(name: String, chosen: Boolean, icon: ImageVector? = null, multiple: Boolean = false,
+                                    modifier: Modifier = Modifier, onClick: () -> Unit) {
     val tint = if (chosen) Mint else Foreground
     val action = if (multiple) Modifier.toggleable(chosen, role = Role.Checkbox) { onClick() }
         else Modifier.clickable(role = Role.Button, onClick = onClick)
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
         .background(if (chosen) Selection else Tile)
         .then(if (chosen) Modifier.border(1.dp, Mint.copy(alpha = .46f), RoundedCornerShape(12.dp)) else Modifier)
         .fireTvFocus().then(action).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,

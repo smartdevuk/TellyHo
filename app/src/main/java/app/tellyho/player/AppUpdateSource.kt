@@ -41,6 +41,9 @@ internal class AppUpdateSource(
     private val releases = File(app.cacheDir, "app-updates")
     private val releasesUrl = "https://api.github.com/repositories/$repositoryId/releases"
     private val apkName = if (BuildConfig.IS_FIRE_TV) "Telly-Ho-Fire-TV.apk" else "Telly-Ho.apk"
+    // Old Fire TV builds cached validators for /latest, which is still the mobile feed.
+    private val etagKey = if (BuildConfig.IS_FIRE_TV) "fireTvListEtag" else "etag"
+    private val modifiedKey = if (BuildConfig.IS_FIRE_TV) "fireTvListModified" else "modified"
     private val signatureFlags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
 
     fun cachedUpdate(): AppUpdate? = synchronized(fileLock) {
@@ -62,9 +65,9 @@ internal class AppUpdateSource(
         // A validator for a newer release is usable only while we still have its verified file.
         val includePreviews = forceRefresh && fireTvPreview
         val canRevalidate = !forceRefresh && cached?.preview != true && (knownVersion == installedVersion || cached != null)
-        val etag = if (canRevalidate) preferences.getString("etag", null) else null
-        val modified = if (canRevalidate) preferences.getString("modified", null) else null
-        val endpoint = if (includePreviews) releasePage(1) else URL("$releasesUrl/latest")
+        val etag = if (canRevalidate) preferences.getString(etagKey, null) else null
+        val modified = if (canRevalidate) preferences.getString(modifiedKey, null) else null
+        val endpoint = if (BuildConfig.IS_FIRE_TV) releasePage(1) else URL("$releasesUrl/latest")
         val response = request(endpoint, etag = etag, modified = modified)
         try {
             when (val status = response.responseCode) {
@@ -74,7 +77,8 @@ internal class AppUpdateSource(
                 }
                 HttpURLConnection.HTTP_OK -> {
                     val current = installed.versionName.orEmpty()
-                    val asset = if (includePreviews) latestFireTvApk(response, current) else latestApk(response, current)
+                    val asset = if (BuildConfig.IS_FIRE_TV) latestFireTvApk(response, current, includePreviews)
+                        else latestApk(response, current)
                     // Ignore incomplete historical assets. Never download or reuse an unverified winner.
                     asset?.validate()
                     val available = when {
@@ -83,14 +87,15 @@ internal class AppUpdateSource(
                             preferences.getLong("assetId", 0) == asset.id && preferences.getString("digest", null) == asset.digest -> cached
                         else -> download(asset, installed)
                     }
+                    // A validator for page one says nothing about changes on subsequent pages.
+                    val cacheValidator = !BuildConfig.IS_FIRE_TV || (!includePreviews && !hasNextPage(response))
                     preferences.edit().putLong("versionCode", available?.versionCode ?: installedVersion)
                         .putLong("assetId", asset?.id ?: 0L)
                         .putBoolean("preview", asset?.preview == true)
                         .putString("versionName", asset?.version)
                         .putString("digest", asset?.digest)
-                        // A release-list validator must never be sent to the stable-only endpoint.
-                        .putString("etag", if (includePreviews) null else response.getHeaderField("ETag"))
-                        .putString("modified", if (includePreviews) null else response.getHeaderField("Last-Modified")).apply()
+                        .putString(etagKey, if (cacheValidator) response.getHeaderField("ETag") else null)
+                        .putString(modifiedKey, if (cacheValidator) response.getHeaderField("Last-Modified") else null).apply()
                     removeOldFiles(available?.apk)
                     available
                 }
@@ -134,10 +139,11 @@ internal class AppUpdateSource(
 
     private fun releasePage(number: Int) = URL("$releasesUrl?per_page=10&page=$number")
 
-    private fun latestFireTvApk(first: HttpURLConnection, installedVersion: String): GitHubApk? {
+    private fun hasNextPage(response: HttpURLConnection) = response.getHeaderField("Link")?.contains("rel=\"next\"") == true
+
+    private fun latestFireTvApk(first: HttpURLConnection, installedVersion: String, includePreviews: Boolean): GitHubApk? {
         // GitHub orders releases by date. A re-uploaded old preview must never win over a higher tag.
         var winner: GitHubApk? = null
-        var missingAsset = false
         for (page in 1..10) {
             val response = if (page == 1) first else request(releasePage(page))
             try {
@@ -156,7 +162,7 @@ internal class AppUpdateSource(
                     if (release.opt("draft") != false) continue
                     val preview = release.opt("prerelease") as? Boolean ?: continue
                     val tag = release.optString("tag_name")
-                    if (preview && (!tag.startsWith('v') || !tag.endsWith("-firetv"))) continue
+                    if (preview && (!includePreviews || !tag.startsWith('v') || !tag.endsWith("-firetv"))) continue
                     val version = (if (preview) tag.removeSuffix("-firetv") else tag).removePrefix("v")
                     if (!version.matches(versionPattern) || compareVersions(version, installedVersion) <= 0) continue
                     val best = winner
@@ -164,14 +170,11 @@ internal class AppUpdateSource(
                         val comparison = compareVersions(version, best.version)
                         if (comparison < 0 || comparison == 0 && (preview || !best.preview)) continue
                     }
-                    val candidate = findApk(release, version, preview)
-                    if (candidate != null) winner = candidate else missingAsset = true
+                    // A newer mobile release may have no TV build at all.
+                    winner = findApk(release, version, preview) ?: continue
                 }
                 // Follow only the pagination signal. Construct each request from the configured repository.
-                if (response.getHeaderField("Link")?.contains("rel=\"next\"") != true) {
-                    if (winner == null && missingAsset) throw IOException("GitHub has no Fire TV download for the newer release yet.")
-                    return winner
-                }
+                if (!hasNextPage(response)) return winner
             } finally {
                 if (page > 1) response.disconnect()
             }
